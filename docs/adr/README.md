@@ -34,6 +34,11 @@ ADR for that domain is written.
   authoritative inventory of management endpoints in 8.10: per-tenant and
   cluster-wide surfaces, actuator query-parameter selection, cluster-wide
   backup contract, backwards compatibility.
+- `management/004-per-physical-tenant-schema-initialization.md` — per-tenant
+  secondary-storage schema initialization: concurrent per-tenant init with
+  background retry, a startup barrier that waits for every tenant's first
+  outcome, readiness as a one-way "schema applied" latch, and no context abort
+  (camunda/camunda#57025).
 - `clients/0001-unify-spring-starter-on-multi-client-config-path.md` — collapse
   the `camunda-spring-boot-starter` onto a single (multi-client) auto-config
   path, remapping `camunda.client.*` to `camunda.clients.default.*`, with a
