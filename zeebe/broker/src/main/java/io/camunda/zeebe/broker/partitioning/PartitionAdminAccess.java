@@ -11,6 +11,7 @@ import io.camunda.zeebe.broker.exporter.stream.ExporterPhase;
 import io.camunda.zeebe.broker.system.configuration.FlowControlCfg;
 import io.camunda.zeebe.dynamic.config.state.ExportingState;
 import io.camunda.zeebe.logstreams.impl.flowcontrol.FlowControlLimits;
+import io.camunda.zeebe.protocol.impl.encoding.PartitionMigrationStatus;
 import io.camunda.zeebe.scheduler.future.ActorFuture;
 import io.camunda.zeebe.scheduler.future.CompletableActorFuture;
 import java.util.Optional;
@@ -54,4 +55,14 @@ public interface PartitionAdminAccess {
    * the leader.
    */
   ActorFuture<ExporterPhase> getExporterPhase();
+
+  /**
+   * Whether every exporter on this replica has finished exporting and acknowledging every record
+   * written under a previous application version, for the upgrade-readiness endpoint
+   * (camunda/product-hub#3067). Exporting genuinely only runs on the partition leader; a follower
+   * answers from its own mirrored exporter positions, which can only lag the leader's, never
+   * diverge from or run ahead of them, so a caller only needs one reachable replica per partition
+   * (preferring the leader) to get a confident, never falsely-optimistic answer.
+   */
+  ActorFuture<PartitionMigrationStatus> getExportingMigrationStatus();
 }
