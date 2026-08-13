@@ -24,7 +24,9 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.springframework.stereotype.Component;
 
@@ -53,6 +55,14 @@ public class BusinessValueOverviewReadService {
   private final BusinessValueOverviewComputeService computeService;
   private final ConfigurationService configurationService;
 
+  /**
+   * Coalesces backstop recomputes across concurrent readers so a single stale row triggers one
+   * background compute, not one per in-flight request. Entries are keyed by (tenantId,
+   * processDefinitionKey, metricRange) and removed once the compute future completes.
+   */
+  private final ConcurrentHashMap<BackstopKey, Boolean> inFlightBackstops =
+      new ConcurrentHashMap<>();
+
   public BusinessValueOverviewReadService(
       final BusinessValueOverviewRepository overviewRepository,
       final TenantService tenantService,
@@ -66,10 +76,9 @@ public class BusinessValueOverviewReadService {
 
   public BusinessValueOverviewResponseDto getOverview(
       final String userId, final MetricRange range) {
+    final List<String> authorizedTenantIds = tenantService.getTenantIdsForUser(userId);
     final List<BusinessValueOverviewDto> rows =
-        overviewRepository.readByRange(range).stream()
-            .filter(row -> tenantService.isAuthorizedToSeeTenant(userId, row.getTenantId()))
-            .toList();
+        overviewRepository.readByRange(range, authorizedTenantIds);
 
     if (rows.isEmpty()) {
       return emptyResponse();
@@ -104,7 +113,12 @@ public class BusinessValueOverviewReadService {
         ctWithTarget++;
         if (Boolean.TRUE.equals(cycleTime.getMet())) {
           ctMet++;
-        } else if (Boolean.FALSE.equals(cycleTime.getMet()) && cycleTime.getValue() != null) {
+        } else if (Boolean.FALSE.equals(cycleTime.getMet())
+            && cycleTime.getValue() != null
+            && cycleTime.getTarget() > 0L) {
+          // A cycle-time target of zero would produce Infinity gapPct (division by zero) and break
+          // the JSON contract. Front-end target validation is the source of truth; this guard
+          // survives if a zero target slips past it.
           offTarget.add(
               buildOffTargetEntry(
                   row,
@@ -123,7 +137,9 @@ public class BusinessValueOverviewReadService {
         if (Boolean.TRUE.equals(automationRate.getMet())) {
           arMet++;
         } else if (Boolean.FALSE.equals(automationRate.getMet())
-            && automationRate.getValue() != null) {
+            && automationRate.getValue() != null
+            && automationRate.getTarget() > 0) {
+          // Same zero-target guard as cycle time: a 0% automation target divides by zero on gapPct.
           offTarget.add(
               buildOffTargetEntry(
                   row,
@@ -201,6 +217,11 @@ public class BusinessValueOverviewReadService {
 
   private void triggerBackstop(
       final String tenantId, final String processDefinitionKey, final MetricRange range) {
+    final BackstopKey key = new BackstopKey(tenantId, processDefinitionKey, range);
+    if (inFlightBackstops.putIfAbsent(key, Boolean.TRUE) != null) {
+      // Another reader already scheduled the recompute for this row this refresh window.
+      return;
+    }
     LOG.info(
         "Stale-read backstop firing for tenantId={} processDefinitionKey={} range={}",
         tenantId,
@@ -212,15 +233,25 @@ public class BusinessValueOverviewReadService {
                     BusinessValueOverviewScope.definition(tenantId, processDefinitionKey),
                     List.of(range),
                     BusinessValueOverviewRefreshMode.SCHEDULER))
-        .exceptionally(
-            throwable -> {
-              LOG.warn(
-                  "Stale-read backstop compute failed for tenantId={} processDefinitionKey={} range={}",
-                  tenantId,
-                  processDefinitionKey,
-                  range.getId(),
-                  throwable);
-              return null;
+        .whenComplete(
+            (result, throwable) -> {
+              inFlightBackstops.remove(key);
+              if (throwable != null) {
+                LOG.warn(
+                    "Stale-read backstop compute failed for tenantId={} processDefinitionKey={} range={}",
+                    tenantId,
+                    processDefinitionKey,
+                    range.getId(),
+                    throwable);
+              }
             });
+  }
+
+  private record BackstopKey(String tenantId, String processDefinitionKey, MetricRange range) {
+    private BackstopKey {
+      Objects.requireNonNull(tenantId, "tenantId");
+      Objects.requireNonNull(processDefinitionKey, "processDefinitionKey");
+      Objects.requireNonNull(range, "range");
+    }
   }
 }

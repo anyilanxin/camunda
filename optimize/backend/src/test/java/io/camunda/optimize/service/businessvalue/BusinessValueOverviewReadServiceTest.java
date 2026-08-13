@@ -14,6 +14,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -28,6 +29,7 @@ import io.camunda.optimize.service.util.configuration.BusinessValueConfiguration
 import io.camunda.optimize.service.util.configuration.ConfigurationService;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Collection;
 import java.util.List;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,7 +40,6 @@ class BusinessValueOverviewReadServiceTest {
 
   private static final String USER = "user-1";
   private static final String TENANT_A = "tenant-a";
-  private static final String TENANT_B = "tenant-b";
   private static final long REFRESH_INTERVAL_SECONDS = 86_400L;
   private static final OffsetDateTime NOW = OffsetDateTime.now(ZoneOffset.UTC);
 
@@ -57,16 +58,32 @@ class BusinessValueOverviewReadServiceTest {
     businessValueConfiguration.setOverviewRefreshInterval(REFRESH_INTERVAL_SECONDS);
     when(configurationService.getBusinessValueConfiguration())
         .thenReturn(businessValueConfiguration);
-    when(tenantService.isAuthorizedToSeeTenant(anyString(), anyString())).thenReturn(true);
+    when(tenantService.getTenantIdsForUser(anyString())).thenReturn(List.of(TENANT_A));
     readService =
         new BusinessValueOverviewReadService(
             overviewRepository, tenantService, computeService, configurationService);
   }
 
   @Test
+  void shouldPushDownAuthorizedTenantIdsToTheRepository() {
+    // given
+    when(tenantService.getTenantIdsForUser(USER)).thenReturn(List.of(TENANT_A, "tenant-b"));
+    when(overviewRepository.readByRange(eq(MetricRange.THIRTY_DAYS), any())).thenReturn(List.of());
+
+    // when
+    readService.getOverview(USER, MetricRange.THIRTY_DAYS);
+
+    // then — the tenant filter is applied server-side by the repository so the 1000-row fetch cap
+    // is measured against authorized rows only.
+    final ArgumentCaptor<Collection<String>> captor = collectionCaptor();
+    verify(overviewRepository).readByRange(eq(MetricRange.THIRTY_DAYS), captor.capture());
+    assertThat(captor.getValue()).containsExactlyInAnyOrder(TENANT_A, "tenant-b");
+  }
+
+  @Test
   void shouldReturnEmptyResponseWhenNoRows() {
     // given
-    when(overviewRepository.readByRange(MetricRange.THIRTY_DAYS)).thenReturn(List.of());
+    when(overviewRepository.readByRange(eq(MetricRange.THIRTY_DAYS), any())).thenReturn(List.of());
 
     // when
     final BusinessValueOverviewResponseDto response =
@@ -90,7 +107,7 @@ class BusinessValueOverviewReadServiceTest {
   @Test
   void shouldReportCoverageAndAttainmentCounts() {
     // given three rows — two with any target, one with a met target
-    when(overviewRepository.readByRange(MetricRange.THIRTY_DAYS))
+    when(overviewRepository.readByRange(eq(MetricRange.THIRTY_DAYS), any()))
         .thenReturn(
             List.of(
                 fresh(row(TENANT_A, "proc-1", cyc(6_000L, 8_000L, true), autoNull(), 1, 1)),
@@ -112,7 +129,7 @@ class BusinessValueOverviewReadServiceTest {
   @Test
   void shouldBuildCategoriesForBothKpisWithZeroSafeArithmetic() {
     // given two rows, one for each KPI, only one met each
-    when(overviewRepository.readByRange(MetricRange.THIRTY_DAYS))
+    when(overviewRepository.readByRange(eq(MetricRange.THIRTY_DAYS), any()))
         .thenReturn(
             List.of(
                 fresh(row(TENANT_A, "proc-cyc-met", cyc(6_000L, 8_000L, true), autoNull(), 1, 1)),
@@ -146,13 +163,12 @@ class BusinessValueOverviewReadServiceTest {
   @Test
   void shouldEmitOffTargetOnlyForRowsWithTargetAndNotMet() {
     // given four rows: no target, met, missed, missed with null value (data gap)
-    when(overviewRepository.readByRange(MetricRange.THIRTY_DAYS))
+    when(overviewRepository.readByRange(eq(MetricRange.THIRTY_DAYS), any()))
         .thenReturn(
             List.of(
                 fresh(row(TENANT_A, "proc-no-target", cycNull(), autoNull(), 0, 0)),
                 fresh(row(TENANT_A, "proc-met", cyc(6_000L, 8_000L, true), autoNull(), 1, 1)),
                 fresh(row(TENANT_A, "proc-missed", cyc(9_000L, 8_000L, false), autoNull(), 1, 0)),
-                // met==false but no value available — treat as data gap, skip from off-target
                 fresh(
                     row(
                         TENANT_A,
@@ -175,7 +191,7 @@ class BusinessValueOverviewReadServiceTest {
   @Test
   void shouldSortOffTargetByGapPctDescending() {
     // given three missed rows with different gap magnitudes
-    when(overviewRepository.readByRange(MetricRange.THIRTY_DAYS))
+    when(overviewRepository.readByRange(eq(MetricRange.THIRTY_DAYS), any()))
         .thenReturn(
             List.of(
                 fresh(row(TENANT_A, "proc-25pct", cyc(10_000L, 8_000L, false), autoNull(), 1, 0)),
@@ -195,7 +211,7 @@ class BusinessValueOverviewReadServiceTest {
   @Test
   void shouldComputeGapPctAndDirectionFromVerdictHelper() {
     // given — cycle time value 10, target 8, LOWER_IS_BETTER; automation 70, target 85, HIGHER
-    when(overviewRepository.readByRange(MetricRange.THIRTY_DAYS))
+    when(overviewRepository.readByRange(eq(MetricRange.THIRTY_DAYS), any()))
         .thenReturn(
             List.of(
                 fresh(row(TENANT_A, "cyc", cyc(10L, 8L, false), autoNull(), 1, 0)),
@@ -228,13 +244,46 @@ class BusinessValueOverviewReadServiceTest {
   }
 
   @Test
+  void shouldSkipOffTargetEntryWhenCycleTimeTargetIsZero() {
+    // given — target = 0 is nonsensical for cycle time (LOWER_IS_BETTER) and would produce
+    // Infinity gapPct via division by zero, breaking JSON. Frontend validation is the source of
+    // truth; this guard survives if the frontend is bypassed or a legacy target row leaks in.
+    when(overviewRepository.readByRange(eq(MetricRange.THIRTY_DAYS), any()))
+        .thenReturn(
+            List.of(fresh(row(TENANT_A, "zero-target", cyc(100L, 0L, false), autoNull(), 1, 0))));
+
+    // when
+    final BusinessValueOverviewResponseDto response =
+        readService.getOverview(USER, MetricRange.THIRTY_DAYS);
+
+    // then
+    assertThat(response.offTarget()).isEmpty();
+  }
+
+  @Test
+  void shouldSkipOffTargetEntryWhenAutomationRateTargetIsZero() {
+    // given — same rationale as the cycle-time case, applied to the automation-rate KPI.
+    when(overviewRepository.readByRange(eq(MetricRange.THIRTY_DAYS), any()))
+        .thenReturn(
+            List.of(fresh(row(TENANT_A, "zero-auto", cycNull(), aut(0.0, 0, false), 1, 0))));
+
+    // when
+    final BusinessValueOverviewResponseDto response =
+        readService.getOverview(USER, MetricRange.THIRTY_DAYS);
+
+    // then
+    assertThat(response.offTarget()).isEmpty();
+  }
+
+  @Test
   void shouldFireStaleBackstopWhenLastComputedAtOlderThanTwoTimesInterval() {
     // given — the row was computed three intervals ago; threshold is 2×
     final BusinessValueOverviewDto staleRow =
         stamp(
             row(TENANT_A, "proc-stale", cyc(6_000L, 8_000L, true), autoNull(), 1, 1),
             NOW.minusSeconds(3L * REFRESH_INTERVAL_SECONDS));
-    when(overviewRepository.readByRange(MetricRange.THIRTY_DAYS)).thenReturn(List.of(staleRow));
+    when(overviewRepository.readByRange(eq(MetricRange.THIRTY_DAYS), any()))
+        .thenReturn(List.of(staleRow));
 
     // when
     readService.getOverview(USER, MetricRange.THIRTY_DAYS);
@@ -256,7 +305,7 @@ class BusinessValueOverviewReadServiceTest {
   @Test
   void shouldNotFireBackstopWhenFresh() {
     // given
-    when(overviewRepository.readByRange(MetricRange.THIRTY_DAYS))
+    when(overviewRepository.readByRange(eq(MetricRange.THIRTY_DAYS), any()))
         .thenReturn(
             List.of(
                 fresh(row(TENANT_A, "proc-fresh", cyc(6_000L, 8_000L, true), autoNull(), 1, 1))));
@@ -274,33 +323,50 @@ class BusinessValueOverviewReadServiceTest {
   }
 
   @Test
-  void shouldFilterOutRowsForTenantsUserIsNotAuthorizedFor() {
-    // given
-    when(tenantService.isAuthorizedToSeeTenant(USER, TENANT_A)).thenReturn(true);
-    when(tenantService.isAuthorizedToSeeTenant(USER, TENANT_B)).thenReturn(false);
-    when(overviewRepository.readByRange(MetricRange.THIRTY_DAYS))
-        .thenReturn(
-            List.of(
-                fresh(row(TENANT_A, "proc-a", cyc(6_000L, 8_000L, true), autoNull(), 1, 1)),
-                fresh(row(TENANT_B, "proc-b", cyc(9_000L, 8_000L, false), autoNull(), 1, 0))));
+  void shouldCoalesceConcurrentBackstopsForTheSameStaleRow() {
+    // given — the same stale row served to two concurrent requests. The dedup map must prevent
+    // a second compute invocation while the first is in flight.
+    final BusinessValueOverviewDto staleRow =
+        stamp(
+            row(TENANT_A, "proc-hot", cyc(6_000L, 8_000L, true), autoNull(), 1, 1),
+            NOW.minusSeconds(3L * REFRESH_INTERVAL_SECONDS));
+    when(overviewRepository.readByRange(eq(MetricRange.THIRTY_DAYS), any()))
+        .thenReturn(List.of(staleRow));
 
-    // when
-    final BusinessValueOverviewResponseDto response =
-        readService.getOverview(USER, MetricRange.THIRTY_DAYS);
+    // A slow compute keeps the first backstop in flight while the second request runs
+    final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              release.await();
+              return null;
+            })
+        .when(computeService)
+        .computeOverviewRows(any(), anyList(), any());
 
-    // then
-    assertThat(response.coverage().totalProcesses()).isEqualTo(1);
-    assertThat(response.offTarget()).isEmpty();
+    // when — two overlapping reads see the stale row
+    readService.getOverview(USER, MetricRange.THIRTY_DAYS);
+    readService.getOverview(USER, MetricRange.THIRTY_DAYS);
+
+    // then — while the first backstop is still running, compute has been invoked only once
+    Awaitility.await()
+        .during(java.time.Duration.ofMillis(200))
+        .atMost(java.time.Duration.ofMillis(500))
+        .untilAsserted(
+            () -> verify(computeService, times(1)).computeOverviewRows(any(), anyList(), any()));
+
+    release.countDown();
   }
 
   @Test
-  void shouldPassCorrectMetricRangeThroughToBackstop() {
-    // given — three ranges, only one is stale
+  void shouldPropagateTheStaleRangeToTheBackstop() {
+    // given — three ranges could each go stale independently; the backstop must recompute exactly
+    // the range that surfaced
     final BusinessValueOverviewDto staleRow =
         stamp(
             row(TENANT_A, "proc-x", cyc(6_000L, 8_000L, true), autoNull(), 1, 1),
             NOW.minusSeconds(3L * REFRESH_INTERVAL_SECONDS));
-    when(overviewRepository.readByRange(MetricRange.SIX_MONTHS)).thenReturn(List.of(staleRow));
+    when(overviewRepository.readByRange(eq(MetricRange.SIX_MONTHS), any()))
+        .thenReturn(List.of(staleRow));
 
     // when
     readService.getOverview(USER, MetricRange.SIX_MONTHS);
@@ -363,5 +429,10 @@ class BusinessValueOverviewReadServiceTest {
   @SuppressWarnings("unchecked")
   private static <T> ArgumentCaptor<T> argCaptor() {
     return (ArgumentCaptor<T>) ArgumentCaptor.forClass(List.class);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static ArgumentCaptor<Collection<String>> collectionCaptor() {
+    return (ArgumentCaptor<Collection<String>>) (Object) ArgumentCaptor.forClass(Collection.class);
   }
 }
