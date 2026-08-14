@@ -9,6 +9,7 @@ package io.camunda.zeebe.engine.processing.scaling;
 
 import io.camunda.zeebe.engine.processing.ExcludeAuthorizationCheck;
 import io.camunda.zeebe.engine.processing.bpmn.behavior.BpmnBehaviors;
+import io.camunda.zeebe.engine.processing.bpmn.behavior.BpmnProcessDeletionBehavior;
 import io.camunda.zeebe.engine.processing.deployment.StartEventSubscriptionManager;
 import io.camunda.zeebe.engine.processing.distribution.CommandDistributionBehavior;
 import io.camunda.zeebe.engine.processing.resource.StartEventSubscriptions;
@@ -43,6 +44,7 @@ public class ScaleMarkPartitionBootstrappedProcessor
   private final CommandDistributionBehavior distributionBehavior;
   private final ProcessState processState;
   private final StartEventSubscriptions startEventSubscriptions;
+  private final BpmnProcessDeletionBehavior processDeletionBehavior;
 
   public ScaleMarkPartitionBootstrappedProcessor(
       final KeyGenerator keyGenerator,
@@ -64,6 +66,7 @@ public class ScaleMarkPartitionBootstrappedProcessor
             bpmnBehaviors.expressionProcessor(),
             bpmnBehaviors.catchEventBehavior(),
             startEventSubscriptionManager);
+    processDeletionBehavior = bpmnBehaviors.processDeletionBehavior();
   }
 
   @Override
@@ -105,6 +108,9 @@ public class ScaleMarkPartitionBootstrappedProcessor
     if (scaleUp.getRedistributedPartitions().contains(command.getPartitionId())
         && !routingState.currentPartitions().contains(command.getPartitionId())) {
       subscribeToStartEventsAndSignals();
+      // this partition just bootstrapped: any DRAINING definition it inherited via snapshot has no
+      // local instances to complete, so finalize their drain now
+      processDeletionBehavior.finalizeDrainingDefinitionsWithoutLocalInstances();
     }
     if (!wasAlreadyBootstrapped && areAllPartitionsBootstrapped()) {
       stateWriter.appendFollowUpEvent(scalingKey, ScaleIntent.SCALED_UP, scaleUp);
