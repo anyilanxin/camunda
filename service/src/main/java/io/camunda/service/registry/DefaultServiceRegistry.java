@@ -15,6 +15,7 @@ import io.camunda.service.AuditLogServices;
 import io.camunda.service.AuthorizationServices;
 import io.camunda.service.BatchOperationServices;
 import io.camunda.service.ClockServices;
+import io.camunda.service.ClusterRebalanceServices;
 import io.camunda.service.ClusterRecoveryServices;
 import io.camunda.service.ClusterStatusServices;
 import io.camunda.service.ClusterTopologyServices;
@@ -101,6 +102,7 @@ public record DefaultServiceRegistry(
     Map<String, UserServices> userByTenant,
     Map<String, UserTaskServices> userTaskByTenant,
     Map<String, VariableServices> variableByTenant,
+    ClusterRebalanceServices clusterRebalanceServices,
     ClusterRecoveryServices clusterRecoveryServices,
     ClusterStatusServices clusterStatusServices,
     ClusterTopologyServices clusterTopologyServices,
@@ -318,6 +320,11 @@ public record DefaultServiceRegistry(
   }
 
   @Override
+  public ClusterRebalanceServices clusterRebalanceServices() {
+    return clusterRebalanceServices;
+  }
+
+  @Override
   public ClusterRecoveryServices clusterRecoveryServices() {
     return clusterRecoveryServices;
   }
@@ -416,6 +423,7 @@ public record DefaultServiceRegistry(
     private final Map<String, UserServices> userByTenant = new HashMap<>();
     private final Map<String, UserTaskServices> userTaskByTenant = new HashMap<>();
     private final Map<String, VariableServices> variableByTenant = new HashMap<>();
+    private ClusterRebalanceServices clusterRebalanceServices;
     private ClusterRecoveryServices clusterRecoveryServices;
     private ClusterStatusServices clusterStatusServices;
     private ClusterTopologyServices clusterTopologyServices;
@@ -636,6 +644,11 @@ public record DefaultServiceRegistry(
       return this;
     }
 
+    public Builder clusterRebalanceServices(final ClusterRebalanceServices service) {
+      clusterRebalanceServices = service;
+      return this;
+    }
+
     public Builder clusterRecoveryServices(final ClusterRecoveryServices service) {
       clusterRecoveryServices = service;
       return this;
@@ -698,6 +711,7 @@ public record DefaultServiceRegistry(
           Map.copyOf(userByTenant),
           Map.copyOf(userTaskByTenant),
           Map.copyOf(variableByTenant),
+          clusterRebalanceServices,
           clusterRecoveryServices,
           clusterStatusServices,
           clusterTopologyServices,

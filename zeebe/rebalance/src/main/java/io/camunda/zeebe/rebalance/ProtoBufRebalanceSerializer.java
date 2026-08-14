@@ -154,7 +154,84 @@ public final class ProtoBufRebalanceSerializer implements RebalanceRequestsSeria
               .setStartedAt(toTimestamp(lastCompleted.startedAt()))
               .setFinishedAt(toTimestamp(lastCompleted.finishedAt())));
     }
+    builder.setLiveBalance(encodeClusterBalance(status.liveBalance()));
     return builder.build();
+  }
+
+  private Rebalance.ClusterBalance encodeClusterBalance(final ClusterBalance balance) {
+    return Rebalance.ClusterBalance.newBuilder()
+        .setState(encodeClusterBalanceState(balance.state()))
+        .addAllPartitions(balance.partitions().stream().map(this::encodeLivePartition).toList())
+        .build();
+  }
+
+  private ClusterBalance decodeClusterBalance(final Rebalance.ClusterBalance balance) {
+    return new ClusterBalance(
+        decodeClusterBalanceState(balance.getState()),
+        balance.getPartitionsList().stream().map(this::decodeLivePartition).toList());
+  }
+
+  private Rebalance.ClusterBalance.State encodeClusterBalanceState(
+      final ClusterBalance.State state) {
+    return switch (state) {
+      case BALANCING -> Rebalance.ClusterBalance.State.BALANCING;
+      case UNBALANCED -> Rebalance.ClusterBalance.State.UNBALANCED;
+      case BALANCED -> Rebalance.ClusterBalance.State.BALANCED;
+    };
+  }
+
+  private ClusterBalance.State decodeClusterBalanceState(
+      final Rebalance.ClusterBalance.State state) {
+    return switch (state) {
+      case BALANCING -> ClusterBalance.State.BALANCING;
+      case UNBALANCED -> ClusterBalance.State.UNBALANCED;
+      case BALANCED -> ClusterBalance.State.BALANCED;
+      case STATE_UNSPECIFIED, UNRECOGNIZED ->
+          throw new DecodingFailed("Cluster balance state is missing or unrecognized: " + state);
+    };
+  }
+
+  private Rebalance.LivePartitionBalance encodeLivePartition(final LivePartitionBalance partition) {
+    final var builder =
+        Rebalance.LivePartitionBalance.newBuilder()
+            .setPhysicalTenantId(partition.physicalTenantId())
+            .setPartitionId(partition.partitionId())
+            .setDesiredLeader(partition.desiredLeader().id())
+            .setState(encodeLivePartitionState(partition.state()));
+    if (partition.currentLeader() != null) {
+      builder.setCurrentLeader(partition.currentLeader().id());
+    }
+    return builder.build();
+  }
+
+  private LivePartitionBalance decodeLivePartition(final Rebalance.LivePartitionBalance partition) {
+    return new LivePartitionBalance(
+        partition.getPhysicalTenantId(),
+        partition.getPartitionId(),
+        partition.hasCurrentLeader() ? MemberId.from(partition.getCurrentLeader()) : null,
+        MemberId.from(partition.getDesiredLeader()),
+        decodeLivePartitionState(partition.getState()));
+  }
+
+  private Rebalance.LivePartitionBalance.State encodeLivePartitionState(
+      final LivePartitionBalance.State state) {
+    return switch (state) {
+      case TRANSFERRING -> Rebalance.LivePartitionBalance.State.TRANSFERRING;
+      case UNBALANCED -> Rebalance.LivePartitionBalance.State.UNBALANCED;
+      case BALANCED -> Rebalance.LivePartitionBalance.State.BALANCED;
+    };
+  }
+
+  private LivePartitionBalance.State decodeLivePartitionState(
+      final Rebalance.LivePartitionBalance.State state) {
+    return switch (state) {
+      case TRANSFERRING -> LivePartitionBalance.State.TRANSFERRING;
+      case UNBALANCED -> LivePartitionBalance.State.UNBALANCED;
+      case BALANCED -> LivePartitionBalance.State.BALANCED;
+      case STATE_UNSPECIFIED, UNRECOGNIZED ->
+          throw new DecodingFailed(
+              "Live partition balance state is missing or unrecognized: " + state);
+    };
   }
 
   private Rebalance.PartitionRebalance encodePartition(final PartitionRebalance partition) {
@@ -268,7 +345,8 @@ public final class ProtoBufRebalanceSerializer implements RebalanceRequestsSeria
   private RebalanceStatus decodeStatus(final Rebalance.RebalanceStatusResponse status) {
     return new RebalanceStatus(
         status.hasRunning() ? decodeRunning(status.getRunning()) : null,
-        status.hasLastCompleted() ? decodeCompleted(status.getLastCompleted()) : null);
+        status.hasLastCompleted() ? decodeCompleted(status.getLastCompleted()) : null,
+        decodeClusterBalance(status.getLiveBalance()));
   }
 
   private RebalanceStatus.Running decodeRunning(final Rebalance.RunningRebalance running) {

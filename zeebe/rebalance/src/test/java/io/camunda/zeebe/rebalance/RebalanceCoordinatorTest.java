@@ -50,6 +50,8 @@ final class RebalanceCoordinatorTest {
   private final TestConcurrencyControl executor = new TestConcurrencyControl();
   private final AtomicLong nextRebalanceId = new AtomicLong(100);
   private final Clock clock = Clock.fixed(FIXED_INSTANT, ZoneOffset.UTC);
+  private final PartitionBalancePlanner balancePlanner =
+      new PartitionBalancePlanner(physicalTenantId -> partitionId -> java.util.Optional.empty());
 
   @Test
   void shouldRefuseRequestsBeforeAnyConfigurationArrives() {
@@ -412,6 +414,7 @@ final class RebalanceCoordinatorTest {
             LOWEST_ID_MEMBER,
             executor,
             runner,
+            balancePlanner,
             nextRebalanceId::getAndIncrement,
             stepClock,
             new ClusterRebalanceMetrics(new SimpleMeterRegistry()));
@@ -503,6 +506,7 @@ final class RebalanceCoordinatorTest {
         localMemberId,
         executor,
         runner,
+        balancePlanner,
         nextRebalanceId::getAndIncrement,
         clock,
         new ClusterRebalanceMetrics(new SimpleMeterRegistry()));

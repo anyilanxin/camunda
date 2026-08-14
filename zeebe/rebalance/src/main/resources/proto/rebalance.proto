@@ -23,6 +23,39 @@ message RebalanceStatusResponse {
   RunningRebalance running = 1;
   // Absent until a rebalance has run on this coordinator.
   CompletedRebalance lastCompleted = 2;
+  // The cluster's current leadership balance, from the live configuration and topology rather
+  // than from whether a rebalance happens to be running.
+  ClusterBalance liveBalance = 3;
+}
+
+message ClusterBalance {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    BALANCING = 1;
+    UNBALANCED = 2;
+    BALANCED = 3;
+  }
+
+  State state = 1;
+  repeated LivePartitionBalance partitions = 2;
+}
+
+message LivePartitionBalance {
+  // Nested for the same reason as PartitionRebalance.Progress/Outcome: proto enum values are
+  // scoped to the enclosing message.
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    TRANSFERRING = 1;
+    UNBALANCED = 2;
+    BALANCED = 3;
+  }
+
+  string physicalTenantId = 1;
+  uint32 partitionId = 2;
+  // Absent while the partition has no current leader.
+  optional string currentLeader = 3;
+  string desiredLeader = 4;
+  State state = 5;
 }
 
 message RunningRebalance {

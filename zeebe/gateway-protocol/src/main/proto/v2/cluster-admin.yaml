@@ -274,6 +274,192 @@ paths:
           $ref: 'common-responses.yaml#/components/responses/InternalServerError'
       x-added-in-version: "8.10"
 
+  /cluster/v2/rebalance:
+    servers:
+      - url: "{schema}://{host}:{port}"
+        variables:
+          host:
+            default: localhost
+            description: The hostname of the Orchestration Cluster REST Gateway.
+          port:
+            default: "8080"
+            description: The port of the Orchestration Cluster REST API server.
+          schema:
+            default: http
+            description: The schema of the Orchestration Cluster REST API server.
+    post:
+      x-eventually-consistent: false
+      tags:
+        - Cluster
+      operationId: triggerClusterRebalance
+      x-required-permissions: [ ]
+      security:
+        - bearerAuth: [ ]
+        - basicAuth: [ ]
+      summary: Trigger a cluster-wide leadership rebalance
+      description: >-
+        Transfers leadership of every partition that is not led by its highest-priority replica
+        towards that replica, one partition at a time. Returns as soon as the rebalance has been
+        accepted; poll `GET /cluster/v2/rebalance` to follow it. Only one rebalance runs at a time
+        and rebalances neither queue nor merge, because each pins its own view of the desired
+        leaders. An absent request body means "use the configured settings".
+
+
+        Requires the cluster-admin security chain. Although this operation lists `bearerAuth` /
+        `basicAuth` like the rest of the Orchestration Cluster API, it does not accept an
+        Orchestration Cluster user's credentials — only the separate cluster-admin credentials are
+        valid here.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClusterRebalanceRequest'
+      responses:
+        "202":
+          description: The rebalance was accepted, and its status is reported as it starts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterBalanceResponse'
+        "400":
+          $ref: 'common-responses.yaml#/components/responses/InvalidData'
+        "401":
+          $ref: 'common-responses.yaml#/components/responses/Unauthorized'
+        "409":
+          description: >-
+            A rebalance or cluster configuration change is already in progress, so there is no
+            settled configuration to plan a rebalance against.
+          content:
+            application/problem+json:
+              schema:
+                $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
+        "500":
+          $ref: 'common-responses.yaml#/components/responses/InternalServerError'
+        "502":
+          description: The coordinator was reached, but its response was absent or unusable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
+        "503":
+          description: No coordinator is currently available or reachable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
+        "504":
+          description: The coordinator did not answer before the request timeout.
+          content:
+            application/problem+json:
+              schema:
+                $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
+      x-added-in-version: "8.10"
+    get:
+      x-eventually-consistent: false
+      tags:
+        - Cluster
+      operationId: getClusterRebalance
+      x-required-permissions: [ ]
+      security:
+        - bearerAuth: [ ]
+        - basicAuth: [ ]
+      summary: Report the cluster's current leadership balance
+      description: >-
+        Reports whether the cluster is currently balanced, the live leadership state of every
+        partition, and what became of the last rebalance to finish. The balance is always live —
+        derived from the current configuration and topology — whether or not a rebalance is
+        running; the last completed rebalance is held in memory by the coordinating broker, so a
+        coordinator that has restarted or moved reports no history.
+
+
+        Requires the cluster-admin security chain. Although this operation lists `bearerAuth` /
+        `basicAuth` like the rest of the Orchestration Cluster API, it does not accept an
+        Orchestration Cluster user's credentials — only the separate cluster-admin credentials are
+        valid here.
+      responses:
+        "200":
+          description: The cluster's current leadership balance.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterBalanceResponse'
+        "401":
+          $ref: 'common-responses.yaml#/components/responses/Unauthorized'
+        "500":
+          $ref: 'common-responses.yaml#/components/responses/InternalServerError'
+        "502":
+          description: The coordinator was reached, but its response was absent or unusable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
+        "503":
+          description: No coordinator is currently available or reachable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
+        "504":
+          description: The coordinator did not answer before the request timeout.
+          content:
+            application/problem+json:
+              schema:
+                $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
+      x-added-in-version: "8.10"
+    delete:
+      x-eventually-consistent: false
+      tags:
+        - Cluster
+      operationId: cancelClusterRebalance
+      x-required-permissions: [ ]
+      security:
+        - bearerAuth: [ ]
+        - basicAuth: [ ]
+      summary: Stop the running rebalance
+      description: >-
+        Asks the running rebalance to stop once the transfer in flight has finished, so that no
+        partition is left part-way through a transfer. Partitions already transferred keep their
+        new leaders; those the rebalance had not reached keep their current ones. Cancelling is
+        always accepted and idempotent: `wasRunning` is how a cancellation that stopped a rebalance
+        is told apart from one that found nothing to stop.
+
+
+        Requires the cluster-admin security chain. Although this operation lists `bearerAuth` /
+        `basicAuth` like the rest of the Orchestration Cluster API, it does not accept an
+        Orchestration Cluster user's credentials — only the separate cluster-admin credentials are
+        valid here.
+      responses:
+        "200":
+          description: The cancellation was accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RebalanceCancellationResponse'
+        "401":
+          $ref: 'common-responses.yaml#/components/responses/Unauthorized'
+        "500":
+          $ref: 'common-responses.yaml#/components/responses/InternalServerError'
+        "502":
+          description: The coordinator was reached, but its response was absent or unusable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
+        "503":
+          description: No coordinator is currently available or reachable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
+        "504":
+          description: The coordinator did not answer before the request timeout.
+          content:
+            application/problem+json:
+              schema:
+                $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
+      x-added-in-version: "8.10"
+
 ## Schema definitions
 
 components:
@@ -444,3 +630,208 @@ components:
           type: array
           items:
             $ref: 'cluster.yaml#/components/schemas/Partition'
+
+    ClusterRebalanceRequest:
+      description: >-
+        What to run one rebalance under, and whether to carry it out at all. Every setting is
+        optional; an absent request body is equivalent to a body with every setting absent, and
+        means "use the configured settings".
+      type: object
+      properties:
+        dryRun:
+          description: >-
+            If true, report the plan the rebalance would carry out without pausing any partition or
+            transferring any leadership.
+          type: boolean
+          default: false
+        replicationLagThreshold:
+          description: >-
+            The most replication lag, in bytes, a desired leader may have for its transfer to be
+            accepted.
+          type: integer
+          format: int64
+          minimum: 0
+          example: 8388608
+        replicationTimeout:
+          description: >-
+            How long a partition may stay frozen waiting for its desired leader to catch up, as a
+            positive ISO-8601 duration.
+          type: string
+          example: "PT10S"
+        maxTransferAttempts:
+          description: >-
+            How many times a leader may prompt its desired leader to campaign before giving up.
+          type: integer
+          format: int32
+          minimum: 1
+          example: 3
+        leaderWaitTimeout:
+          description: >-
+            How long the coordinator waits for a transfer it handed to a leader to resolve before
+            giving up on that partition and moving on, as a positive ISO-8601 duration.
+          type: string
+          example: "PT1M"
+
+    ClusterBalanceResponse:
+      description: The cluster's current leadership balance, and the last rebalance to finish.
+      type: object
+      required:
+        - state
+        - partitions
+        - lastCompletedRebalance
+      properties:
+        state:
+          description: The cluster's aggregate leadership balance, live at the time of the request.
+          type: string
+          enum:
+            - BALANCED
+            - BALANCING
+            - UNBALANCED
+          example: "UNBALANCED"
+        partitions:
+          description: >-
+            Every partition covered by the current configuration, with its live leadership state.
+          type: array
+          items:
+            $ref: '#/components/schemas/ClusterRebalancePartition'
+        lastCompletedRebalance:
+          description: >-
+            The last rebalance this coordinator finished, or absent if it has not finished one
+            since becoming coordinator.
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ClusterCompletedRebalance'
+
+    ClusterRebalancePartition:
+      description: >-
+        One partition's live leadership balance - where its leadership is, where the current
+        configuration wants it, and whether a rebalance is actively moving it.
+      type: object
+      required:
+        - partitionId
+        - physicalTenantId
+        - currentLeader
+        - desiredLeader
+        - state
+      properties:
+        partitionId:
+          description: The unique ID of this partition, within its physical tenant.
+          type: integer
+          format: int32
+          example: 1
+        physicalTenantId:
+          description: >-
+            The partition group this partition belongs to. Partition ids are unique only within a
+            group, so this is needed to identify the partition.
+          type: string
+          example: default
+        currentLeader:
+          description: >-
+            The broker id currently leading this partition, or absent if it has no leader.
+          type: string
+          nullable: true
+          example: "0"
+        desiredLeader:
+          description: The broker id the current configuration wants to lead this partition.
+          type: string
+          example: "0"
+        state:
+          description: Whether this partition is being actively transferred, unbalanced, or balanced.
+          type: string
+          enum:
+            - TRANSFERRING
+            - UNBALANCED
+            - BALANCED
+          example: "UNBALANCED"
+
+    ClusterCompletedRebalance:
+      description: >-
+        The last rebalance this coordinator finished. Absent before one has finished, including
+        after the coordinating role has moved to another broker.
+      type: object
+      required:
+        - startedAt
+        - finishedAt
+        - result
+        - partitions
+      properties:
+        startedAt:
+          description: When this rebalance was created.
+          type: string
+          format: date-time
+        finishedAt:
+          description: When this rebalance finished.
+          type: string
+          format: date-time
+        result:
+          description: How the rebalance ended.
+          type: string
+          enum:
+            - COMPLETED
+            - CANCELLED
+            - FAILED
+          example: "COMPLETED"
+        partitions:
+          description: >-
+            Every partition the rebalance covered and its exact outcome. For a dry run, the plan it
+            would have carried out.
+          type: array
+          items:
+            $ref: '#/components/schemas/ClusterCompletedRebalancePartition'
+
+    ClusterCompletedRebalancePartition:
+      description: What became of one partition in a completed rebalance.
+      type: object
+      required:
+        - partitionId
+        - physicalTenantId
+        - result
+      properties:
+        partitionId:
+          description: The unique ID of this partition, within its physical tenant.
+          type: integer
+          format: int32
+          example: 1
+        physicalTenantId:
+          description: >-
+            The partition group this partition belongs to. Partition ids are unique only within a
+            group, so this is needed to identify the partition.
+          type: string
+          example: default
+        result:
+          description: >-
+            The partition's exact terminal outcome - never a synthetic or catch-all result. Absent
+            for a dry run's still-pending plan entries.
+          type: string
+          nullable: true
+          enum:
+            - TRANSFERRED
+            - ALREADY_LEADER
+            - NOT_MEMBER
+            - NOT_REPLICATING
+            - UNREACHABLE
+            - NOT_COORDINATOR
+            - STALE_CONFIGURATION
+            - TRANSFER_IN_PROGRESS
+            - LAG_TOO_HIGH
+            - LEADER_INITIALIZING
+            - CONFIGURATION_CHANGE_IN_PROGRESS
+            - PAUSE_FAILED
+            - REPLICATION_TIMED_OUT
+            - TIMEOUT_NOW_EXHAUSTED
+            - LEADER_CHANGED
+            - NO_LEADER
+            - NO_RESPONSE
+            - CANCELLED
+          example: "LAG_TOO_HIGH"
+
+    RebalanceCancellationResponse:
+      description: Response to a rebalance cancellation request.
+      type: object
+      required:
+        - wasRunning
+      properties:
+        wasRunning:
+          description: Whether there was a rebalance to stop. A cancellation is accepted either way.
+          type: boolean
+          example: true

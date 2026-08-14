@@ -31,6 +31,7 @@ import io.camunda.service.AuditLogServices;
 import io.camunda.service.AuthorizationServices;
 import io.camunda.service.BatchOperationServices;
 import io.camunda.service.ClockServices;
+import io.camunda.service.ClusterRebalanceServices;
 import io.camunda.service.ClusterRecoveryServices;
 import io.camunda.service.ClusterStatusServices;
 import io.camunda.service.ClusterTopologyServices;
@@ -83,6 +84,7 @@ import io.camunda.zeebe.dynamic.config.api.ClusterConfigurationManagementRequest
 import io.camunda.zeebe.gateway.admin.ExportingRequestBroadcaster;
 import io.camunda.zeebe.gateway.impl.job.ActivateJobsHandler;
 import io.camunda.zeebe.gateway.rest.config.GatewayRestConfiguration;
+import io.camunda.zeebe.rebalance.RebalanceRequestSender;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.HashMap;
 import java.util.Map;
@@ -142,6 +144,7 @@ public class CamundaServicesConfiguration {
       final GatewayRestConfiguration gatewayRestConfiguration,
       final BrokerTopologyManager brokerTopologyManager,
       final ClusterConfigurationManagementRequestSender clusterConfigurationRequestSender,
+      final RebalanceRequestSender rebalanceRequestSender,
       final MeterRegistry meterRegistry,
       final Environment environment,
       final ManagementServices managementServices,
@@ -566,6 +569,8 @@ public class CamundaServicesConfiguration {
 
     builder.clusterRecoveryServices(
         new ClusterRecoveryServices(clusterConfigurationRequestSender, restoreEnvironmentByTenant));
+
+    builder.clusterRebalanceServices(new ClusterRebalanceServices(rebalanceRequestSender));
 
     return builder.build();
   }

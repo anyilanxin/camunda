@@ -20,6 +20,7 @@ import io.camunda.zeebe.scheduler.future.ActorFuture;
 import io.camunda.zeebe.util.Nulls;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Objects;
 import java.util.function.LongSupplier;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -43,6 +44,7 @@ public final class RebalanceCoordinator
   private final MemberId localMemberId;
   private final ConcurrencyControl executor;
   private final RebalanceRunner runner;
+  private final PartitionBalancePlanner balancePlanner;
   private final LongSupplier rebalanceIdGenerator;
   private final Clock clock;
   private final ClusterRebalanceMetrics metrics;
@@ -60,12 +62,14 @@ public final class RebalanceCoordinator
       final MemberId localMemberId,
       final ConcurrencyControl executor,
       final RebalanceRunner runner,
+      final PartitionBalancePlanner balancePlanner,
       final LongSupplier rebalanceIdGenerator,
       final Clock clock,
       final ClusterRebalanceMetrics metrics) {
     this.localMemberId = localMemberId;
     this.executor = executor;
     this.runner = runner;
+    this.balancePlanner = balancePlanner;
     this.rebalanceIdGenerator = rebalanceIdGenerator;
     this.clock = clock;
     this.metrics = metrics;
@@ -293,6 +297,23 @@ public final class RebalanceCoordinator
                 inFlight.dryRun(),
                 inFlight.isCancelRequested(),
                 inFlight.partitions());
-    return new RebalanceStatus(runningStatus, lastCompleted);
+    return new RebalanceStatus(runningStatus, lastCompleted, liveBalance(inFlight));
+  }
+
+  /**
+   * The cluster's current leadership balance, from the live configuration and topology rather than
+   * from whether a rebalance happens to be running - so it stays a live view even while an active
+   * run keeps working through its own fixed plan.
+   */
+  private ClusterBalance liveBalance(final @Nullable RebalanceRun inFlight) {
+    final var transferring =
+        inFlight == null
+            ? null
+            : inFlight.partitions().stream()
+                .filter(
+                    partition -> partition.progress() == PartitionRebalanceProgress.TRANSFERRING)
+                .findFirst()
+                .orElse(null);
+    return balancePlanner.liveBalance(Objects.requireNonNull(configuration), transferring);
   }
 }
