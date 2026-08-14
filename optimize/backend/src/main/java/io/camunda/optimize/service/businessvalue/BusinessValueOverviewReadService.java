@@ -7,6 +7,7 @@
  */
 package io.camunda.optimize.service.businessvalue;
 
+import io.camunda.optimize.dto.optimize.DefinitionType;
 import io.camunda.optimize.dto.optimize.query.businessvalue.BusinessValueOverviewDto;
 import io.camunda.optimize.dto.optimize.query.businessvalue.BusinessValueOverviewDto.AutomationRateBlock;
 import io.camunda.optimize.dto.optimize.query.businessvalue.BusinessValueOverviewDto.CycleTimeBlock;
@@ -16,6 +17,8 @@ import io.camunda.optimize.dto.optimize.query.businessvalue.BusinessValueOvervie
 import io.camunda.optimize.dto.optimize.query.businessvalue.BusinessValueOverviewResponseDto.CategoryDto;
 import io.camunda.optimize.dto.optimize.query.businessvalue.BusinessValueOverviewResponseDto.CoverageDto;
 import io.camunda.optimize.dto.optimize.query.businessvalue.BusinessValueOverviewResponseDto.OffTargetEntryDto;
+import io.camunda.optimize.dto.optimize.query.definition.DefinitionWithTenantIdsDto;
+import io.camunda.optimize.service.DefinitionService;
 import io.camunda.optimize.service.db.repository.BusinessValueOverviewRepository;
 import io.camunda.optimize.service.tenant.TenantService;
 import io.camunda.optimize.service.util.configuration.ConfigurationService;
@@ -23,8 +26,10 @@ import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
@@ -52,6 +57,7 @@ public class BusinessValueOverviewReadService {
 
   private final BusinessValueOverviewRepository overviewRepository;
   private final TenantService tenantService;
+  private final DefinitionService definitionService;
   private final BusinessValueOverviewComputeService computeService;
   private final ConfigurationService configurationService;
 
@@ -66,10 +72,12 @@ public class BusinessValueOverviewReadService {
   public BusinessValueOverviewReadService(
       final BusinessValueOverviewRepository overviewRepository,
       final TenantService tenantService,
+      final DefinitionService definitionService,
       final BusinessValueOverviewComputeService computeService,
       final ConfigurationService configurationService) {
     this.overviewRepository = overviewRepository;
     this.tenantService = tenantService;
+    this.definitionService = definitionService;
     this.computeService = computeService;
     this.configurationService = configurationService;
   }
@@ -77,8 +85,27 @@ public class BusinessValueOverviewReadService {
   public BusinessValueOverviewResponseDto getOverview(
       final String userId, final MetricRange range) {
     final List<String> authorizedTenantIds = tenantService.getTenantIdsForUser(userId);
-    final List<BusinessValueOverviewDto> rows =
+    final List<BusinessValueOverviewDto> rawRows =
         overviewRepository.readByRange(range, authorizedTenantIds);
+
+    if (rawRows.isEmpty()) {
+      return emptyResponse();
+    }
+
+    // Overview rows for deleted process definitions would otherwise persist forever — the
+    // scheduler stops upserting them but the repository has no deletion path today. Intersecting
+    // against the current fully-imported definition set at read time hides orphans immediately,
+    // and skipping them here also prevents the stale-read backstop from resurrecting them via
+    // computeService (which would otherwise fall back to a synthetic definition entry).
+    // Storage-level cleanup is tracked separately.
+    final Set<DefinitionKey> currentDefinitions = currentDefinitions();
+    final List<BusinessValueOverviewDto> rows =
+        rawRows.stream()
+            .filter(
+                row ->
+                    currentDefinitions.contains(
+                        new DefinitionKey(row.getTenantId(), row.getProcessDefinitionKey())))
+            .toList();
 
     if (rows.isEmpty()) {
       return emptyResponse();
@@ -199,6 +226,18 @@ public class BusinessValueOverviewReadService {
         List.of());
   }
 
+  private Set<DefinitionKey> currentDefinitions() {
+    final List<DefinitionWithTenantIdsDto> definitions =
+        definitionService.getAllDefinitionsWithTenants(DefinitionType.PROCESS);
+    final Set<DefinitionKey> keys = new HashSet<>();
+    for (final DefinitionWithTenantIdsDto definition : definitions) {
+      for (final String tenantId : definition.getTenantIds()) {
+        keys.add(new DefinitionKey(tenantId, definition.getKey()));
+      }
+    }
+    return keys;
+  }
+
   private Duration staleThreshold() {
     final Long refreshInterval =
         configurationService.getBusinessValueConfiguration().getOverviewRefreshInterval();
@@ -245,6 +284,13 @@ public class BusinessValueOverviewReadService {
                     throwable);
               }
             });
+  }
+
+  private record DefinitionKey(String tenantId, String processDefinitionKey) {
+    private DefinitionKey {
+      Objects.requireNonNull(tenantId, "tenantId");
+      Objects.requireNonNull(processDefinitionKey, "processDefinitionKey");
+    }
   }
 
   private record BackstopKey(String tenantId, String processDefinitionKey, MetricRange range) {
