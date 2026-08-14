@@ -413,8 +413,6 @@ class BusinessValueOverviewReadServiceTest {
     when(definitionService.getAllDefinitionsWithTenants(DefinitionType.PROCESS)).thenReturn(dtos);
   }
 
-  private record DefKey(String tenantId, String processKey) {}
-
   private static BusinessValueOverviewDto row(
       final String tenantId,
       final String processKey,
@@ -471,4 +469,6 @@ class BusinessValueOverviewReadServiceTest {
   private static ArgumentCaptor<Collection<String>> collectionCaptor() {
     return (ArgumentCaptor<Collection<String>>) (Object) ArgumentCaptor.forClass(Collection.class);
   }
+
+  private record DefKey(String tenantId, String processKey) {}
 }
