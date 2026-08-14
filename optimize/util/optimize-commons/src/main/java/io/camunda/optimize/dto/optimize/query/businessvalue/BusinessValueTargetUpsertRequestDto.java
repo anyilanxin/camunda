@@ -7,17 +7,21 @@
  */
 package io.camunda.optimize.dto.optimize.query.businessvalue;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 
 /**
- * Request body for {@code PUT /business-value/targets/{tenantId}/{processKey}}. Strict
- * deserialization: any unknown top-level property (notably {@code volumeTarget}) yields a {@code
- * 400} so the v1 descope is unambiguous at the API boundary and its later reintroduction is a
- * conscious contract change.
+ * Request body for {@code PUT /business-value/targets/{tenantId}/{processKey}}. Either field may be
+ * {@code null} — that clears the corresponding KPI's target. Both being {@code null} is a valid
+ * "clear both" upsert.
  *
- * <p>Either field may be {@code null} — that clears the corresponding KPI's target. Both being
- * {@code null} is a valid "clear both" upsert.
+ * <p>Unknown top-level properties (notably a future {@code volumeTarget}) are silently dropped by
+ * Optimize's shared {@code ObjectMapper} configuration, matching the codebase convention for every
+ * other REST body — no per-DTO strict-mode override.
  */
-@JsonIgnoreProperties(ignoreUnknown = false)
 public record BusinessValueTargetUpsertRequestDto(
-    CycleTimeTargetDto cycleTimeTarget, Integer automationRateTargetPct) {}
+    @Valid CycleTimeTargetDto cycleTimeTarget,
+    @Min(value = 0, message = "automationRateTargetPct must be within [0, 100]")
+        @Max(value = 100, message = "automationRateTargetPct must be within [0, 100]")
+        Integer automationRateTargetPct) {}

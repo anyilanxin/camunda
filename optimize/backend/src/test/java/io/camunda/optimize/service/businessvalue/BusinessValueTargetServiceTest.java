@@ -9,6 +9,7 @@ package io.camunda.optimize.service.businessvalue;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -22,9 +23,12 @@ import io.camunda.optimize.dto.optimize.query.businessvalue.BusinessValueTargetD
 import io.camunda.optimize.dto.optimize.query.businessvalue.BusinessValueTargetResponseDto;
 import io.camunda.optimize.dto.optimize.query.businessvalue.BusinessValueTargetUpsertRequestDto;
 import io.camunda.optimize.dto.optimize.query.businessvalue.CycleTimeTargetDto;
+import io.camunda.optimize.dto.optimize.query.definition.DefinitionWithTenantIdsDto;
 import io.camunda.optimize.dto.optimize.query.report.single.configuration.target_value.TargetValueUnit;
 import io.camunda.optimize.rest.exceptions.BadRequestException;
 import io.camunda.optimize.rest.exceptions.ForbiddenException;
+import io.camunda.optimize.rest.exceptions.NotFoundException;
+import io.camunda.optimize.service.DefinitionService;
 import io.camunda.optimize.service.db.repository.BusinessValueTargetRepository;
 import io.camunda.optimize.service.db.writer.BusinessValueTargetWriter;
 import io.camunda.optimize.service.tenant.TenantService;
@@ -45,6 +49,7 @@ class BusinessValueTargetServiceTest {
   private BusinessValueTargetRepository repository;
   private BusinessValueOverviewComputeService computeService;
   private TenantService tenantService;
+  private DefinitionService definitionService;
   private BusinessValueTargetService service;
 
   @BeforeEach
@@ -53,19 +58,27 @@ class BusinessValueTargetServiceTest {
     repository = mock(BusinessValueTargetRepository.class);
     computeService = mock(BusinessValueOverviewComputeService.class);
     tenantService = mock(TenantService.class);
+    definitionService = mock(DefinitionService.class);
     when(tenantService.isAuthorizedToSeeTenant(anyString(), anyString())).thenReturn(true);
-    service = new BusinessValueTargetService(writer, repository, computeService, tenantService);
+    stubDefinitionExists(PROCESS_KEY, TENANT);
+    service =
+        new BusinessValueTargetService(
+            writer, repository, computeService, tenantService, definitionService);
+  }
+
+  private void stubDefinitionExists(final String processDefinitionKey, final String... tenantIds) {
+    final DefinitionWithTenantIdsDto def = mock(DefinitionWithTenantIdsDto.class);
+    when(def.getTenantIds()).thenReturn(List.of(tenantIds));
+    when(definitionService.getProcessDefinitionWithTenants(processDefinitionKey))
+        .thenReturn(Optional.of(def));
   }
 
   @Test
   void shouldReturnEmptyResponseWhenNoTargetExists() {
-    // given
     when(repository.getByKey(TENANT, PROCESS_KEY)).thenReturn(Optional.empty());
 
-    // when
     final BusinessValueTargetResponseDto response = service.readTarget(USER, TENANT, PROCESS_KEY);
 
-    // then
     assertThat(response.tenantId()).isEqualTo(TENANT);
     assertThat(response.processKey()).isEqualTo(PROCESS_KEY);
     assertThat(response.cycleTimeTarget()).isNull();
@@ -76,7 +89,6 @@ class BusinessValueTargetServiceTest {
 
   @Test
   void shouldMapPersistedTargetIntoResponseWithComputedMillis() {
-    // given
     final OffsetDateTime updated = OffsetDateTime.parse("2026-08-01T00:00:00Z");
     when(repository.getByKey(TENANT, PROCESS_KEY))
         .thenReturn(
@@ -84,10 +96,8 @@ class BusinessValueTargetServiceTest {
                 new BusinessValueTargetDto(
                     PROCESS_KEY, TENANT, 28_800_000L, TargetValueUnit.HOURS, 85, updated, "u")));
 
-    // when
     final BusinessValueTargetResponseDto response = service.readTarget(USER, TENANT, PROCESS_KEY);
 
-    // then
     assertThat(response.cycleTimeTarget())
         .isEqualTo(new CycleTimeTargetDto(8L, TargetValueUnit.HOURS, 28_800_000L));
     assertThat(response.automationRateTargetPct()).isEqualTo(85);
@@ -97,16 +107,13 @@ class BusinessValueTargetServiceTest {
 
   @Test
   void shouldPersistUpsertAndTriggerRecomputeForAllFourRanges() {
-    // given
     final BusinessValueTargetUpsertRequestDto request =
         new BusinessValueTargetUpsertRequestDto(
             new CycleTimeTargetDto(2L, TargetValueUnit.DAYS, null), 90);
 
-    // when
     final BusinessValueTargetResponseDto response =
         service.upsertTarget(USER, TENANT, PROCESS_KEY, request);
 
-    // then — writer received the flat persistence DTO with converted millis
     final ArgumentCaptor<BusinessValueTargetDto> writeCaptor =
         ArgumentCaptor.forClass(BusinessValueTargetDto.class);
     verify(writer).upsertTarget(writeCaptor.capture());
@@ -119,28 +126,40 @@ class BusinessValueTargetServiceTest {
     assertThat(written.getUpdatedBy()).isEqualTo(USER);
     assertThat(written.getUpdatedAt()).isNotNull();
 
-    // and — recompute fired for the single (tenant, process) pair across all 4 ranges
     verify(computeService)
         .computeOverviewRows(
             eq(BusinessValueOverviewScope.definition(TENANT, PROCESS_KEY)),
             eq(List.of(MetricRange.values())),
             eq(BusinessValueOverviewRefreshMode.TARGET_WRITE));
 
-    // and — response echoes the written state
     assertThat(response.cycleTimeTarget().millis()).isEqualTo(172_800_000L);
     assertThat(response.automationRateTargetPct()).isEqualTo(90);
   }
 
   @Test
+  void shouldTreatAllNullNestedCycleTimeAsClear() {
+    // Copilot regression guard: {value:null, unit:null} previously slipped past the both-or-neither
+    // check and NPE'd in toMillis. Must be treated as an equivalent clear operation.
+    final BusinessValueTargetUpsertRequestDto request =
+        new BusinessValueTargetUpsertRequestDto(new CycleTimeTargetDto(null, null, null), 85);
+
+    service.upsertTarget(USER, TENANT, PROCESS_KEY, request);
+
+    final ArgumentCaptor<BusinessValueTargetDto> writeCaptor =
+        ArgumentCaptor.forClass(BusinessValueTargetDto.class);
+    verify(writer).upsertTarget(writeCaptor.capture());
+    assertThat(writeCaptor.getValue().getCycleTimeTargetMillis()).isNull();
+    assertThat(writeCaptor.getValue().getCycleTimeTargetUnit()).isNull();
+    assertThat(writeCaptor.getValue().getAutomationRateTargetPct()).isEqualTo(85);
+  }
+
+  @Test
   void shouldAllowClearingBothTargetsWithNullBody() {
-    // given
     final BusinessValueTargetUpsertRequestDto clear =
         new BusinessValueTargetUpsertRequestDto(null, null);
 
-    // when
     service.upsertTarget(USER, TENANT, PROCESS_KEY, clear);
 
-    // then
     final ArgumentCaptor<BusinessValueTargetDto> writeCaptor =
         ArgumentCaptor.forClass(BusinessValueTargetDto.class);
     verify(writer).upsertTarget(writeCaptor.capture());
@@ -160,12 +179,50 @@ class BusinessValueTargetServiceTest {
   }
 
   @Test
-  void shouldRejectAutomationRateOutOfRange() {
-    final BusinessValueTargetUpsertRequestDto overRange =
-        new BusinessValueTargetUpsertRequestDto(null, 150);
+  void shouldRejectUnsupportedCycleTimeUnit() {
+    // WEEKS is a valid TargetValueUnit but outside the supported subset.
+    final BusinessValueTargetUpsertRequestDto weeks =
+        new BusinessValueTargetUpsertRequestDto(
+            new CycleTimeTargetDto(1L, TargetValueUnit.WEEKS, null), null);
 
-    assertThatThrownBy(() -> service.upsertTarget(USER, TENANT, PROCESS_KEY, overRange))
+    assertThatThrownBy(() -> service.upsertTarget(USER, TENANT, PROCESS_KEY, weeks))
         .isInstanceOf(BadRequestException.class);
+    verifyNoInteractions(writer, computeService);
+  }
+
+  @Test
+  void shouldRejectOverflowingCycleTimeConversion() {
+    final BusinessValueTargetUpsertRequestDto huge =
+        new BusinessValueTargetUpsertRequestDto(
+            new CycleTimeTargetDto(Long.MAX_VALUE, TargetValueUnit.DAYS, null), null);
+
+    assertThatThrownBy(() -> service.upsertTarget(USER, TENANT, PROCESS_KEY, huge))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("overflow");
+    verifyNoInteractions(writer, computeService);
+  }
+
+  @Test
+  void shouldReturnNotFoundWhenDefinitionMissing() {
+    when(definitionService.getProcessDefinitionWithTenants("ghost")).thenReturn(Optional.empty());
+
+    assertThatThrownBy(
+            () ->
+                service.upsertTarget(
+                    USER, TENANT, "ghost", new BusinessValueTargetUpsertRequestDto(null, 50)))
+        .isInstanceOf(NotFoundException.class);
+    verifyNoInteractions(writer, computeService);
+  }
+
+  @Test
+  void shouldReturnNotFoundWhenDefinitionExistsButNotForCallerTenant() {
+    stubDefinitionExists(PROCESS_KEY, "other-tenant");
+
+    assertThatThrownBy(
+            () ->
+                service.upsertTarget(
+                    USER, TENANT, PROCESS_KEY, new BusinessValueTargetUpsertRequestDto(null, 50)))
+        .isInstanceOf(NotFoundException.class);
     verifyNoInteractions(writer, computeService);
   }
 
@@ -188,5 +245,6 @@ class BusinessValueTargetServiceTest {
                     USER, TENANT, PROCESS_KEY, new BusinessValueTargetUpsertRequestDto(null, 50)))
         .isInstanceOf(ForbiddenException.class);
     verifyNoInteractions(writer, computeService);
+    verify(definitionService, never()).getProcessDefinitionWithTenants(any());
   }
 }

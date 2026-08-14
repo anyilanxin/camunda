@@ -14,8 +14,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
 import io.camunda.optimize.dto.optimize.query.businessvalue.BusinessValueTargetResponseDto;
 import io.camunda.optimize.dto.optimize.query.businessvalue.BusinessValueTargetUpsertRequestDto;
 import io.camunda.optimize.dto.optimize.query.businessvalue.CycleTimeTargetDto;
@@ -49,23 +47,19 @@ class BusinessValueTargetRestServiceTest {
 
   @Test
   void shouldDelegateGetToService() {
-    // given
     final BusinessValueTargetResponseDto expected =
         new BusinessValueTargetResponseDto(TENANT, PROCESS_KEY, null, 85, null, null);
     when(targetService.readTarget(USER, TENANT, PROCESS_KEY)).thenReturn(expected);
 
-    // when
     final BusinessValueTargetResponseDto response =
         restService.getTarget(TENANT, PROCESS_KEY, request);
 
-    // then
     assertThat(response).isSameAs(expected);
     verify(targetService).readTarget(USER, TENANT, PROCESS_KEY);
   }
 
   @Test
   void shouldDelegatePutToService() {
-    // given
     final BusinessValueTargetUpsertRequestDto body =
         new BusinessValueTargetUpsertRequestDto(
             new CycleTimeTargetDto(8L, TargetValueUnit.HOURS, null), 85);
@@ -79,11 +73,9 @@ class BusinessValueTargetRestServiceTest {
             USER);
     when(targetService.upsertTarget(USER, TENANT, PROCESS_KEY, body)).thenReturn(expected);
 
-    // when
     final BusinessValueTargetResponseDto response =
         restService.putTarget(TENANT, PROCESS_KEY, body, request);
 
-    // then
     assertThat(response).isSameAs(expected);
     verify(targetService).upsertTarget(USER, TENANT, PROCESS_KEY, body);
   }
@@ -95,22 +87,5 @@ class BusinessValueTargetRestServiceTest {
 
     assertThatThrownBy(() -> restService.getTarget(TENANT, PROCESS_KEY, request))
         .isInstanceOf(ForbiddenException.class);
-  }
-
-  @Test
-  void shouldRejectRequestBodyThatCarriesVolumeTarget() throws Exception {
-    // The @JsonIgnoreProperties(ignoreUnknown = false) contract on the request DTO is the guard
-    // that turns any v1-descoped field (notably volumeTarget) into a 400 via Optimize's
-    // JsonExceptionMapper. This test locks that contract at the DTO level so a future edit that
-    // relaxes the annotation is caught here rather than surfacing as an unexpected 200 in
-    // production.
-    final String json =
-        "{ \"cycleTimeTarget\": { \"value\": 8, \"unit\": \"hours\" }, "
-            + "\"automationRateTargetPct\": 85, "
-            + "\"volumeTarget\": 1500 }";
-    final ObjectMapper mapper = new ObjectMapper();
-
-    assertThatThrownBy(() -> mapper.readValue(json, BusinessValueTargetUpsertRequestDto.class))
-        .isInstanceOf(UnrecognizedPropertyException.class);
   }
 }

@@ -15,6 +15,8 @@ import io.camunda.optimize.dto.optimize.query.businessvalue.BusinessValueTargetU
 import io.camunda.optimize.service.businessvalue.BusinessValueTargetService;
 import io.camunda.optimize.service.security.SessionService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -32,6 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
  * same posture used by every read on Optimize's definition surface (see {@code
  * bvd-target-solution-design.md} §2.3a).
  */
+@Validated
 @RestController
 @RequestMapping(REST_API_PATH + BUSINESS_VALUE_PATH)
 public class BusinessValueTargetRestService {
@@ -60,7 +63,7 @@ public class BusinessValueTargetRestService {
   public BusinessValueTargetResponseDto putTarget(
       @PathVariable("tenantId") final String tenantId,
       @PathVariable("processDefinitionKey") final String processDefinitionKey,
-      @RequestBody final BusinessValueTargetUpsertRequestDto body,
+      @Valid @RequestBody final BusinessValueTargetUpsertRequestDto body,
       final HttpServletRequest request) {
     final String userId = sessionService.getRequestUserOrFailNotAuthorized(request);
     return targetService.upsertTarget(userId, tenantId, processDefinitionKey, body);

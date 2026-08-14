@@ -9,6 +9,7 @@ package io.camunda.optimize.dto.optimize.query.businessvalue;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.camunda.optimize.dto.optimize.query.report.single.configuration.target_value.TargetValueUnit;
+import jakarta.validation.constraints.PositiveOrZero;
 
 /**
  * Shared nested shape for a cycle-time target on the REST surface. Requests carry {@code value} and
@@ -20,4 +21,7 @@ import io.camunda.optimize.dto.optimize.query.report.single.configuration.target
  * the source of truth on writes.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-public record CycleTimeTargetDto(Long value, TargetValueUnit unit, Long millis) {}
+public record CycleTimeTargetDto(
+    @PositiveOrZero(message = "cycleTimeTarget.value must be non-negative") Long value,
+    TargetValueUnit unit,
+    Long millis) {}
