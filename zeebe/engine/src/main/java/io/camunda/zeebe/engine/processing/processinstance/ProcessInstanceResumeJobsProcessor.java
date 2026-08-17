@@ -17,6 +17,7 @@ import io.camunda.zeebe.engine.processing.streamprocessor.writers.TypedCommandWr
 import io.camunda.zeebe.engine.processing.streamprocessor.writers.Writers;
 import io.camunda.zeebe.engine.state.immutable.ElementInstanceState;
 import io.camunda.zeebe.engine.state.immutable.ProcessingState;
+import io.camunda.zeebe.engine.state.immutable.SuspensionState;
 import io.camunda.zeebe.protocol.impl.record.value.processinstance.ProcessInstanceRecord;
 import io.camunda.zeebe.protocol.record.intent.JobIntent;
 import io.camunda.zeebe.protocol.record.intent.ProcessInstanceIntent;
@@ -48,7 +49,11 @@ import org.jspecify.annotations.NullMarked;
  *
  * <p>If the instance no longer exists (cancelled mid-resume), this cycle simply stops instead of
  * appending {@code COMPLETE_RESUMING}: that processor would reject on the same missing instance, so
- * appending it here would only add a record for a rejection nobody needs.
+ * appending it here would only add a record for a rejection nobody needs. The same applies if the
+ * suspension marker is no longer {@code RESUMING} (a concurrent resume chain already finalized it,
+ * see {@code ProcessInstanceCompleteResumingProcessor}) or the element is ending ({@code
+ * ELEMENT_TERMINATING}/{@code ELEMENT_COMPLETING}): un-parking and publishing a job in either case
+ * would act on a resume this cycle no longer owns, so it stops instead of appending anything.
  *
  * <p>{@link SuspensionBehavior#PROCESS} is unconditional: the marker is still {@code RESUMING} at
  * this point, and gating would strand the instance there forever.
@@ -61,6 +66,7 @@ public final class ProcessInstanceResumeJobsProcessor
   private final StateWriter stateWriter;
   private final TypedCommandWriter commandWriter;
   private final ElementInstanceState elementInstanceState;
+  private final SuspensionState suspensionState;
   private final ProcessInstanceSuspensionJobBehavior suspensionJobBehavior;
   private final BpmnJobActivationBehavior jobActivationBehavior;
 
@@ -71,6 +77,7 @@ public final class ProcessInstanceResumeJobsProcessor
     stateWriter = writers.state();
     commandWriter = writers.command();
     elementInstanceState = processingState.getElementInstanceState();
+    suspensionState = processingState.getSuspensionState();
     suspensionJobBehavior =
         new ProcessInstanceSuspensionJobBehavior(
             elementInstanceState, processingState.getJobState(), stateWriter);
@@ -82,6 +89,14 @@ public final class ProcessInstanceResumeJobsProcessor
     final long processInstanceKey = command.getKey();
     final var elementInstance = elementInstanceState.getInstance(processInstanceKey);
     if (elementInstance == null) {
+      return;
+    }
+    if (suspensionState.getSuspensionState(processInstanceKey) != SuspensionState.State.RESUMING) {
+      return;
+    }
+    final var lifecycleState = elementInstance.getState();
+    if (lifecycleState == ProcessInstanceIntent.ELEMENT_TERMINATING
+        || lifecycleState == ProcessInstanceIntent.ELEMENT_COMPLETING) {
       return;
     }
 
