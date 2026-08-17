@@ -853,6 +853,133 @@ public final class JobStateTest {
   }
 
   @Test
+  public void shouldIndexJobByProcessInstanceOnCreation() {
+    // given
+    final long key = 1L;
+    final long processInstanceKey = 10L;
+    final JobRecord jobRecord = newJobRecord().setProcessInstanceKey(processInstanceKey);
+
+    // when
+    jobState.insertJobRecordActivatable(key, jobRecord);
+
+    // then
+    assertThat(getJobsOfProcessInstance(processInstanceKey)).containsExactly(key);
+  }
+
+  @Test
+  public void shouldRemoveJobFromProcessInstanceIndexOnComplete() {
+    // given
+    final long key = 1L;
+    final long processInstanceKey = 10L;
+    final JobRecord jobRecord = newJobRecord().setProcessInstanceKey(processInstanceKey);
+    jobState.insertJobRecordActivatable(key, jobRecord);
+
+    // when
+    jobState.complete(key, jobRecord);
+
+    // then
+    assertThat(getJobsOfProcessInstance(processInstanceKey)).isEmpty();
+  }
+
+  @Test
+  public void shouldRemoveJobFromProcessInstanceIndexOnCancel() {
+    // given
+    final long key = 1L;
+    final long processInstanceKey = 10L;
+    final JobRecord jobRecord = newJobRecord().setProcessInstanceKey(processInstanceKey);
+    jobState.insertJobRecordActivatable(key, jobRecord);
+
+    // when
+    jobState.cancel(key, jobRecord);
+
+    // then
+    assertThat(getJobsOfProcessInstance(processInstanceKey)).isEmpty();
+  }
+
+  @Test
+  public void shouldRemoveJobFromProcessInstanceIndexOnDirectDelete() {
+    // given - the error-thrown applier path calls delete directly rather than through
+    // complete/cancel
+    final long key = 1L;
+    final long processInstanceKey = 10L;
+    final JobRecord jobRecord = newJobRecord().setProcessInstanceKey(processInstanceKey);
+    jobState.insertJobRecordActivatable(key, jobRecord);
+
+    // when
+    jobState.delete(key, jobRecord);
+
+    // then
+    assertThat(getJobsOfProcessInstance(processInstanceKey)).isEmpty();
+  }
+
+  @Test
+  public void shouldKeepJobInProcessInstanceIndexThroughStateTransitions() {
+    // given - membership in this index is lifetime-scoped, not state-scoped
+    final long key = 1L;
+    final long processInstanceKey = 10L;
+    final JobRecord jobRecord = newJobRecord().setProcessInstanceKey(processInstanceKey);
+    jobState.insertJobRecordActivatable(key, jobRecord);
+    jobState.makeJobActivatableByPriority(
+        jobRecord.getTypeBuffer(), key, jobRecord.getTenantId(), jobRecord.getPriority());
+
+    // when / then - activate
+    jobState.activate(key, jobRecord);
+    assertThat(getJobsOfProcessInstance(processInstanceKey)).containsExactly(key);
+
+    // when / then - fail with retries left, backed off
+    jobState.fail(key, jobRecord.setRetries(1).setRetryBackoff(100));
+    assertThat(getJobsOfProcessInstance(processInstanceKey)).containsExactly(key);
+
+    // when / then - suspended, the way the suspend mechanism marks a parked job
+    jobState.updateJobState(key, State.SUSPENDED);
+    assertThat(getJobsOfProcessInstance(processInstanceKey)).containsExactly(key);
+
+    // when / then - disable
+    jobState.disable(key, jobRecord);
+    assertThat(getJobsOfProcessInstance(processInstanceKey)).containsExactly(key);
+
+    // when / then - throw error
+    jobState.throwError(key, jobRecord);
+    assertThat(getJobsOfProcessInstance(processInstanceKey)).containsExactly(key);
+  }
+
+  @Test
+  public void shouldOnlyVisitJobsOfRequestedProcessInstance() {
+    // given
+    final long processInstanceKeyA = 10L;
+    final long processInstanceKeyB = 20L;
+    final JobRecord jobRecordA1 = newJobRecord().setProcessInstanceKey(processInstanceKeyA);
+    final JobRecord jobRecordA2 = newJobRecord().setProcessInstanceKey(processInstanceKeyA);
+    final JobRecord jobRecordB1 = newJobRecord().setProcessInstanceKey(processInstanceKeyB);
+    jobState.insertJobRecordActivatable(1L, jobRecordA1);
+    jobState.insertJobRecordActivatable(2L, jobRecordA2);
+    jobState.insertJobRecordActivatable(3L, jobRecordB1);
+
+    // when
+    final List<Long> jobsOfA = getJobsOfProcessInstance(processInstanceKeyA);
+    final List<Long> jobsOfB = getJobsOfProcessInstance(processInstanceKeyB);
+
+    // then
+    assertThat(jobsOfA).containsExactlyInAnyOrder(1L, 2L);
+    assertThat(jobsOfB).containsExactly(3L);
+  }
+
+  @Test
+  public void shouldVisitNothingWhenProcessInstanceHasNoIndexedJobs() {
+    // given
+    final long processInstanceKeyWithJobs = 10L;
+    final long processInstanceKeyWithoutJobs = 20L;
+    final JobRecord jobRecord = newJobRecord().setProcessInstanceKey(processInstanceKeyWithJobs);
+    jobState.insertJobRecordActivatable(1L, jobRecord);
+
+    // when
+    final List<Long> jobKeys = getJobsOfProcessInstance(processInstanceKeyWithoutJobs);
+
+    // then
+    assertThat(jobKeys).isEmpty();
+  }
+
+  @Test
   public void shouldMakeJobNotActivatableWhenFailedWithoutRetries() {
     // given
     final long key = 1L;
@@ -966,5 +1093,16 @@ public final class JobStateTest {
     final List<Long> backedOffKeys = new ArrayList<>();
     jobState.findBackedOffJobs(since, (k, record) -> backedOffKeys.add(k));
     return backedOffKeys;
+  }
+
+  private List<Long> getJobsOfProcessInstance(final long processInstanceKey) {
+    final List<Long> jobKeys = new ArrayList<>();
+    jobState.visitJobsOfProcessInstance(
+        processInstanceKey,
+        k -> {
+          jobKeys.add(k);
+          return true;
+        });
+    return jobKeys;
   }
 }

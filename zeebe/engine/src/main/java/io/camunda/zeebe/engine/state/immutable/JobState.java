@@ -12,6 +12,7 @@ import io.camunda.zeebe.protocol.impl.record.value.job.JobRecord;
 import java.util.List;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
+import java.util.function.LongPredicate;
 import org.agrona.DirectBuffer;
 
 public interface JobState {
@@ -49,6 +50,16 @@ public interface JobState {
   boolean jobDeadlineExists(final long jobKey, final long deadline);
 
   long findBackedOffJobs(final long timestamp, final BiPredicate<Long, JobRecord> callback);
+
+  /**
+   * Visits every job key indexed under the given process instance, in key order. This is a plain
+   * prefix scan over the {@code JOBS_BY_PROCESS_INSTANCE} index; see that column family's Javadoc
+   * on {@code DbJobState} for the completeness caveat on jobs created before 8.10.
+   *
+   * @param processInstanceKey the process instance whose jobs to visit
+   * @param visitor called with each job key; returning {@code false} stops the iteration
+   */
+  void visitJobsOfProcessInstance(long processInstanceKey, LongPredicate visitor);
 
   /** Index to point to a specific position in the jobs with deadline column family. */
   record DeadlineIndex(long deadline, long key) {}

@@ -9,6 +9,7 @@ package io.camunda.zeebe.engine.state.instance;
 
 import io.camunda.security.core.authz.TenantAccess;
 import io.camunda.zeebe.db.ColumnFamily;
+import io.camunda.zeebe.db.KeyValuePairVisitor;
 import io.camunda.zeebe.db.TransactionContext;
 import io.camunda.zeebe.db.ZeebeDb;
 import io.camunda.zeebe.db.impl.DbCompositeKey;
@@ -29,6 +30,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
+import java.util.function.LongPredicate;
 import org.agrona.DirectBuffer;
 import org.agrona.collections.LongHashSet;
 import org.slf4j.Logger;
@@ -92,6 +94,25 @@ public final class DbJobState implements JobState, MutableJobState {
       backoffColumnFamily;
   private long nextBackOffDueDate;
 
+  /**
+   * Secondary index: {@code (processInstanceKey, jobKey) → ∅}; supports prefix iteration by process
+   * instance key to find every job of that instance.
+   *
+   * <p>Entries follow the job's lifecycle (inserted on creation, removed on deletion) for jobs
+   * created on 8.10+, where every job-creating applier writes through the shared
+   * createJobRecord/delete chokepoints in this class.
+   *
+   * <p><b>Completeness caveat:</b> this index is only complete for jobs created on 8.10+. For a
+   * process instance that predates 8.10, the index is incomplete until a later task's suspend-time
+   * backfill populates it. Do not treat this CF as an authoritative "all jobs of this instance"
+   * list yet.
+   */
+  private final DbLong jobIndexProcessInstanceKey;
+
+  private final DbCompositeKey<DbLong, DbForeignKey<DbLong>> processInstanceJobKey;
+  private final ColumnFamily<DbCompositeKey<DbLong, DbForeignKey<DbLong>>, DbNil>
+      jobsByProcessInstanceColumnFamily;
+
   /** In-memory, per-partition memory that the legacy JOB_ACTIVATABLE CF is globally drained. */
   private volatile boolean isLegacyCfDrained = false;
 
@@ -142,6 +163,15 @@ public final class DbJobState implements JobState, MutableJobState {
     backoffColumnFamily =
         zeebeDb.createColumnFamily(
             ZbColumnFamilies.JOB_BACKOFF, transactionContext, backoffJobKey, DbNil.INSTANCE);
+
+    jobIndexProcessInstanceKey = new DbLong();
+    processInstanceJobKey = new DbCompositeKey<>(jobIndexProcessInstanceKey, fkJob);
+    jobsByProcessInstanceColumnFamily =
+        zeebeDb.createColumnFamily(
+            ZbColumnFamilies.JOBS_BY_PROCESS_INSTANCE,
+            transactionContext,
+            processInstanceJobKey,
+            DbNil.INSTANCE);
   }
 
   /**
@@ -233,6 +263,15 @@ public final class DbJobState implements JobState, MutableJobState {
 
     removeJobDeadline(key, record.getDeadline());
     removeJobBackoff(key, record.getRecurringTime());
+
+    // deleteIfExists: a pre-8.10 job that predates this CF (and hasn't yet been backfilled by a
+    // later task's suspend-time backfill) has no entry here.
+    // Defensive re-assertion: jobKey already holds this value from above, but this class's fields
+    // are shared/mutated across methods, so re-wrapping here guards against a future reorder
+    // silently changing what jobKey points to before this call. Do not remove.
+    jobKey.wrapLong(key);
+    jobIndexProcessInstanceKey.wrapLong(record.getProcessInstanceKey());
+    jobsByProcessInstanceColumnFamily.deleteIfExists(processInstanceJobKey);
   }
 
   /**
@@ -624,6 +663,15 @@ public final class DbJobState implements JobState, MutableJobState {
   }
 
   @Override
+  public void visitJobsOfProcessInstance(
+      final long processInstanceKey, final LongPredicate visitor) {
+    jobIndexProcessInstanceKey.wrapLong(processInstanceKey);
+    final KeyValuePairVisitor<DbCompositeKey<DbLong, DbForeignKey<DbLong>>, DbNil> kvVisitor =
+        (key, value) -> visitor.test(key.second().inner().getValue());
+    jobsByProcessInstanceColumnFamily.whileEqualPrefix(jobIndexProcessInstanceKey, kvVisitor);
+  }
+
+  @Override
   public long findBackedOffJobs(final long timestamp, final BiPredicate<Long, JobRecord> callback) {
     nextBackOffDueDate = -1L;
     backoffColumnFamily.whileTrue(
@@ -780,6 +828,11 @@ public final class DbJobState implements JobState, MutableJobState {
     // do not persist variables in job state
     jobRecordToWrite.setRecordWithoutVariables(record);
     jobsColumnFamily.insert(jobKey, jobRecordToWrite);
+
+    // upsert: a later task's suspend-time backfill re-inserts entries for jobs that predate this
+    // CF, and that backfill must be idempotent against a job that already has an entry.
+    jobIndexProcessInstanceKey.wrapLong(record.getProcessInstanceKey());
+    jobsByProcessInstanceColumnFamily.upsert(processInstanceJobKey, DbNil.INSTANCE);
   }
 
   private void initializeJobState() {
