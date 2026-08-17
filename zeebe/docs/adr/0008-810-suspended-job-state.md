@@ -55,12 +55,21 @@ documented as a caller obligation.
 
 **D2. Suspend and resume walk the element instance tree and write one job event per affected job.**
 Both use `ProcessInstanceSuspensionJobBehavior` (same `ArrayDeque` walk pattern as migration). Cost
-is paid once per suspend/resume, not on every poll.
+is paid once per suspend, and once per resume cycle, not on every poll.
 
 - **Suspend:** append `Job.SUSPENDED` for every `ACTIVATABLE` or `WAITING_FOR_SECRET_RESOLUTION` job,
-  then append `ProcessInstance.SUSPENDED`. Job parking finishes before the instance marker is set.
-- **Resume:** append `Job.RESUMED` for every `SUSPENDED` job, then call
-  `BpmnJobActivationBehavior.publishWork` so stream and poll workers see the job again.
+  then append `ProcessInstance.SUSPENDED`. Job parking finishes before the instance marker is set, in
+  one record batch: `Job.SUSPENDED` is a fixed-size event regardless of the job, so the walk's output
+  is bounded by the instance's job count alone.
+- **Resume:** a `RESUME_JOBS` command walks the tree and, for every `SUSPENDED` job it finds, appends
+  `Job.RESUMED` and calls `BpmnJobActivationBehavior.publishWork` so stream and poll workers see the
+  job again. Unlike suspend's fixed-size event, publishing a job a stream is waiting for appends a
+  `JobBatch.ACTIVATED` carrying that job's fetched variables, so a resume batch's size depends on the
+  jobs it reaches rather than only their count. A cycle takes as many jobs as its record batch has
+  room for — sized with `BpmnJobActivationBehavior.maxHandOutLength` and `canWriteEventOfLength`, the
+  pair `SecretReferenceBatchReactivateJobsProcessor` uses for the same problem — and appends the next
+  `RESUME_JOBS` for what it does not reach, so an instance whose parked jobs do not fit one batch
+  resumes over as many cycles as it needs instead of overflowing a single one.
 - **Child instances:** left untouched. `ElementInstanceState.getChildren` does not return a child
   instance root, so the walk never reaches those jobs.
 - **Other job states at suspend time:** `ACTIVATED`, `FAILED`, and `ERROR_THROWN` stay as they are
@@ -115,21 +124,36 @@ instance level only.
   by index prefix instead of walking the element instance tree. Rejected because it changes the
   activatable index layout and activation order for a benefit — a different lookup path for a rare
   operation — that does not offset the risk to the hot activation path.
+- **A dedicated index of suspended jobs by process instance.** A new column family keyed
+  `(processInstanceKey, jobKey)`, populated by `Job.SUSPENDED` and cleared by `Job.RESUMED` or job
+  deletion, would let resume prefix-seek its jobs instead of re-walking the element instance tree once
+  per `RESUME_JOBS` cycle. Deferred rather than rejected: it touches only a new, previously-empty
+  index (no migration, since no 8.9 job can be `SUSPENDED`), not the activatable index the point above
+  protects, so the risk this ADR weighs against does not transfer. Not built for 8.10 because chunking
+  the walk (this D2 revision) already keeps resume off the hot activation path; worth revisiting if a
+  measured resume cost on a wide instance still does not clear the bar.
 - **Lazy eviction.** Leave the job in the index and reject or discard it at hand-out time if its
   instance is suspended. Still pays a per-job cost on every poll, the same problem as gating at
   hand-out time.
 
 ## Consequences
 
-- One `Job.SUSPENDED` / `Job.RESUMED` event per affected job in the same batch as the instance
-  marker. A very large instance can hit the max record batch size (same limit as migration).
-  Chunking via a `SUSPENDING` intermediate state is a possible later extension.
+- One `Job.SUSPENDED` event per affected job in the same batch as the instance marker. A very large
+  instance can still hit the max record batch size on suspend (same limit as migration); suspend does
+  not chunk. Resume does not share this limit: it chunks across `RESUME_JOBS` cycles bounded by the
+  record batch each cycle actually has, rather than by a `SUSPENDING`-style intermediate state.
+- Each walk the resume chain performs (one per `RESUME_JOBS` cycle) visits every active element of
+  the instance from the root, not only the elements whose jobs the cycle still reaches, so a large
+  instance's resume cost is closer to (jobs × cycles) than to jobs alone. Accepted for the same reason
+  as the walk itself: resume is rare. An index of suspended jobs by process instance would remove the
+  re-walk (see Alternatives) but was not needed to meet the 8.10 bar.
 - The walk visits every active element of the instance, not only job-backed ones, and blocks the
   partition while it runs. Accepted because suspend/resume are rare; the same cost on activation
   would not be. We run on the same path as process instance migration which is fine so far.
 - No downgrade once a job is parked: older brokers fail on the unknown `SUSPENDED` enum name.
 - Every new exhaustive `JobState.State` switch must handle `SUSPENDED`.
-- Out of scope: child-instance suspension, export to secondary storage/Operate, batch chunking.
+- Out of scope: child-instance suspension, export to secondary storage/Operate, batch chunking for
+  suspend.
 
 ## Open questions
 
