@@ -17,7 +17,7 @@ import io.camunda.zeebe.protocol.record.intent.JobIntent;
 import java.util.ArrayDeque;
 import java.util.EnumSet;
 import java.util.Set;
-import java.util.function.BiConsumer;
+import java.util.function.Function;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 
@@ -64,34 +64,48 @@ public final class ProcessInstanceSuspensionJobBehavior {
    * of the hand-out index.
    */
   public void suspendJobs(final long processInstanceKey) {
-    forEachJobInStates(
-        processInstanceKey,
-        SUSPENDABLE_STATES,
-        (jobKey, job) -> stateWriter.appendFollowUpEvent(jobKey, JobIntent.SUSPENDED, job));
+    final var processInstance = elementInstanceState.getInstance(processInstanceKey);
+    if (processInstance == null) {
+      return;
+    }
+    walk(
+        processInstance,
+        elementInstance -> {
+          final var job = jobInStates(elementInstance, SUSPENDABLE_STATES);
+          if (job != null) {
+            stateWriter.appendFollowUpEvent(job.jobKey(), JobIntent.SUSPENDED, job.job());
+          }
+          return null; // never stop early: every suspendable job must be parked
+        });
   }
 
   /**
    * Finds the first still-parked job of the process instance ({@link State#SUSPENDED}), without
    * changing its state. Returns as soon as one is found instead of walking the rest of the
    * instance, so a caller can un-park jobs one at a time across several commands instead of in a
-   * single batch; see {@code ProcessInstanceResumeJobsProcessor}.
+   * single batch; see {@code ProcessInstanceResumeJobsProcessor}. Takes the already-loaded root
+   * element instance so a per-cycle caller does not re-read it from state.
    */
-  public @Nullable ParkedJob findNextParkedJob(final long processInstanceKey) {
-    final var processInstance = elementInstanceState.getInstance(processInstanceKey);
-    if (processInstance == null) {
-      return null;
-    }
+  public @Nullable ParkedJob findNextParkedJob(final ElementInstance processInstance) {
+    return walk(processInstance, elementInstance -> jobInStates(elementInstance, RESUMABLE_STATES));
+  }
 
+  /**
+   * Walks the element-instance tree of the process breadth-first, calling {@code visitor} for each
+   * element until it returns a non-null job, which the walk then returns; a visitor that always
+   * returns null visits the whole tree. A queue instead of recursion keeps a deeply nested instance
+   * from blowing the stack.
+   */
+  private @Nullable ParkedJob walk(
+      final ElementInstance root, final Function<ElementInstance, @Nullable ParkedJob> visitor) {
+    final long processInstanceKey = root.getValue().getProcessInstanceKey();
     final var elementInstances = new ArrayDeque<ElementInstance>();
-    elementInstances.add(processInstance);
+    elementInstances.add(root);
     while (!elementInstances.isEmpty()) {
       final var elementInstance = elementInstances.poll();
-      final long jobKey = elementInstance.getJobKey();
-      if (jobKey > 0 && RESUMABLE_STATES.contains(jobState.getState(jobKey))) {
-        final var job = jobState.getJob(jobKey);
-        if (job != null) {
-          return new ParkedJob(jobKey, job);
-        }
+      final var job = visitor.apply(elementInstance);
+      if (job != null) {
+        return job;
       }
       // defensive invariant, see class javadoc: getChildren never returns a child instance's root
       elementInstanceState.getChildren(elementInstance.getKey()).stream()
@@ -101,42 +115,16 @@ public final class ProcessInstanceSuspensionJobBehavior {
     return null;
   }
 
-  private void forEachJobInStates(
-      final long processInstanceKey,
-      final Set<State> states,
-      final BiConsumer<Long, JobRecord> consumer) {
-    final var processInstance = elementInstanceState.getInstance(processInstanceKey);
-    if (processInstance == null) {
-      return;
-    }
-
-    // a queue instead of recursion, to not blow the stack on a deeply nested instance
-    final var elementInstances = new ArrayDeque<ElementInstance>();
-    elementInstances.add(processInstance);
-    while (!elementInstances.isEmpty()) {
-      final var elementInstance = elementInstances.poll();
-      visitJob(elementInstance, states, consumer);
-      // defensive invariant, see class javadoc: getChildren never returns a child instance's root
-      elementInstanceState.getChildren(elementInstance.getKey()).stream()
-          .filter(child -> child.getValue().getProcessInstanceKey() == processInstanceKey)
-          .forEach(elementInstances::add);
-    }
-  }
-
-  private void visitJob(
-      final ElementInstance elementInstance,
-      final Set<State> states,
-      final BiConsumer<Long, JobRecord> consumer) {
+  private @Nullable ParkedJob jobInStates(
+      final ElementInstance elementInstance, final Set<State> states) {
     final long jobKey = elementInstance.getJobKey();
     if (jobKey <= 0 || !states.contains(jobState.getState(jobKey))) {
-      return;
+      return null;
     }
     final var job = jobState.getJob(jobKey);
-    if (job != null) {
-      consumer.accept(jobKey, job);
-    }
+    return job == null ? null : new ParkedJob(jobKey, job);
   }
 
-  /** A job found by {@link #findNextParkedJob(long)}. */
+  /** A job of the process instance in one of the states {@link #jobInStates} filters on. */
   public record ParkedJob(long jobKey, JobRecord job) {}
 }

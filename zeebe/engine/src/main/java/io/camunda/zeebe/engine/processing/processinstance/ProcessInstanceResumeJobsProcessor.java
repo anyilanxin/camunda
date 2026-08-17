@@ -78,7 +78,7 @@ public final class ProcessInstanceResumeJobsProcessor
       return;
     }
 
-    final var parkedJob = suspensionJobBehavior.findNextParkedJob(processInstanceKey);
+    final var parkedJob = suspensionJobBehavior.findNextParkedJob(elementInstance);
     if (parkedJob == null) {
       commandWriter.appendFollowUpCommand(
           processInstanceKey, ProcessInstanceIntent.COMPLETE_RESUMING, elementInstance.getValue());
