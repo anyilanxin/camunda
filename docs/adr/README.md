@@ -37,7 +37,7 @@ ADR for that domain is written.
 - `management/004-cluster-wide-history-backup-outcomes.md` — **Proposed.**
   Response contract of the cluster-wide history backup endpoints: per-tenant
   outcomes with no cluster-level aggregate, absence treated as success rather
-  than partial failure, 207 for mixed results, and why the `backupHistory`
+  than failure, an all-or-nothing fan-out, and why the `backupHistory`
   actuator's backwards-compatible shape is not inherited
   (camunda/camunda#57738).
 - `clients/0001-unify-spring-starter-on-multi-client-config-path.md` — collapse
