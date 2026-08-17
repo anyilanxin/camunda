@@ -38,10 +38,6 @@ If any targeted tenant cannot be observed, or refuses the requested backup id, t
 
 Same parameter and same absent-or-blank handling as the cluster recovery endpoints. It is not redundant with the per-PT endpoints: the cluster-admin credential is verified against an isolated, parent-less user store bound to `/cluster/v2/**`, so under [ADR 002](./002-management-endpoint-authorization.md) a cluster admin has no route to `/physical-tenants/{id}/v2/...` at all. It is also the only way to reach the healthy tenants once D4 makes one unobservable tenant fail every cluster-wide call.
 
-**D6. Cluster-scoped endpoints require any tenant's storage to be ready, not every tenant's.**
-
-Readiness means a tenant's schema has been initialized, which is independent of whether its snapshot repository can be read — so an unready tenant is not by itself an unobservable one under D4. Gating on every tenant would answer `503` for the whole surface while the requested answer was fully obtainable, and a tenant can stay unready permanently rather than transiently, precisely when ADR 002 says the cluster-wide surface is the fallback.
-
 ## Consequences
 
 - No single field carries a cluster-level backup status: a caller wanting one verdict has to define its own rule over the per-tenant states.
@@ -57,7 +53,6 @@ Readiness means a tenant's schema has been initialized, which is independent of 
 - **Report a mixed outcome as `207 Multi-Status` carrying the same body as success.** Rejected: a partial cluster backup is not what the caller asked for, and a success code invites them not to look.
 - **Fold a cluster-level state out of the per-tenant states, as the actuator does.** Rejected: once single-tenant backups are legitimate, the precedence rule has nothing to justify it, and any folded value can mask a tenant. The actuator carries one only because installed clients read that field.
 - **Treat a tenant that holds no backup as a failure.** Rejected: under D4 that would fail every request touching a legitimately single-tenant backup, including the deletion of one.
-- **Require every physical tenant to be ready before serving a cluster-wide backup operation.** Rejected: readiness can be unmet permanently, so the operations most needed then — reading backup state, deleting a backup — are exactly the ones that would be blocked.
 
 ## Source
 
