@@ -7,6 +7,7 @@
  */
 package io.camunda.zeebe.engine.processing.processinstance;
 
+import io.camunda.zeebe.engine.EngineConfiguration;
 import io.camunda.zeebe.engine.processing.ExcludeAuthorizationCheck;
 import io.camunda.zeebe.engine.processing.bpmn.behavior.BpmnJobActivationBehavior;
 import io.camunda.zeebe.engine.processing.streamprocessor.SuspensionAware;
@@ -18,51 +19,37 @@ import io.camunda.zeebe.engine.processing.streamprocessor.writers.Writers;
 import io.camunda.zeebe.engine.state.immutable.ElementInstanceState;
 import io.camunda.zeebe.engine.state.immutable.ProcessingState;
 import io.camunda.zeebe.engine.state.immutable.SuspensionState;
+import io.camunda.zeebe.engine.state.instance.ElementInstance;
 import io.camunda.zeebe.protocol.impl.record.value.processinstance.ProcessInstanceRecord;
 import io.camunda.zeebe.protocol.record.intent.JobIntent;
 import io.camunda.zeebe.protocol.record.intent.ProcessInstanceIntent;
 import io.camunda.zeebe.stream.api.records.TypedRecord;
-import org.agrona.collections.MutableBoolean;
+import java.util.HashSet;
+import java.util.Set;
+import org.agrona.collections.MutableInteger;
 import org.jspecify.annotations.NullMarked;
 
 /**
- * Un-parks one job of the process instance per {@code RESUME_JOBS} cycle: finds the next job still
- * suspended from {@link JobIntent#SUSPENDED}, writes {@link JobIntent#RESUMED} for it, publishes it
- * via {@link BpmnJobActivationBehavior#publishWork} — a job stream is push-only, so a stream worker
- * learns about the job only from that call — then appends the next {@code RESUME_JOBS}. Once none
- * are left, it appends {@code COMPLETE_RESUMING} to hand the resume finalization off to {@link
- * ProcessInstanceCompleteResumingProcessor}.
+ * Un-parks suspended jobs one {@code RESUME_JOBS} cycle at a time, taking as many as each cycle's
+ * record batch has room for — not all at once, which can exceed it, and not exactly one, which pays
+ * a full element-instance walk per job (see {@link #MAX_JOBS_PER_CYCLE}) — and hands off to {@link
+ * ProcessInstanceCompleteResumingProcessor} once none remain.
  *
- * <p>{@code RESUMED} makes a job {@code ACTIVATABLE} regardless of whether it was suspended from
- * plain {@code ACTIVATABLE} or from {@code WAITING_FOR_SECRET_RESOLUTION} - suspension does not
- * keep the distinction, see {@code JobSuspendedApplier}. Publishing unconditionally is safe: {@code
- * publishWork} itself checks every secret reference before pushing and restarts resolution instead
- * of pushing a placeholder when one is not cached (see {@code JobSuspensionSecretResumeTest} for
- * the resume-specific regression coverage of that path).
+ * <p>Publishing every resumed job unconditionally is safe: {@link
+ * BpmnJobActivationBehavior#publishWork} re-checks secret references itself before pushing (see
+ * {@code JobSuspensionSecretResumeTest}).
  *
- * <p>One job per cycle instead of all of them in this command's own batch: un-parking a job that a
- * stream is waiting for also appends a {@code JobBatch.ACTIVATED} with its fetched variables.
- * Written in one batch per instance, that can exceed the max record batch size on a large instance
- * with many stream-activatable jobs — the same instance that suspend was always able to park in one
- * batch, since parking writes only one bounded {@code Job.SUSPENDED} per job. Splitting resume into
- * one job per command batch bounds each cycle to a single job's own activation, the same limit that
- * already applies to any other job activation.
- *
- * <p>If the instance no longer exists (cancelled mid-resume), this cycle simply stops instead of
- * appending {@code COMPLETE_RESUMING}: that processor would reject on the same missing instance, so
- * appending it here would only add a record for a rejection nobody needs. The same applies if the
- * suspension marker is no longer {@code RESUMING} (a concurrent resume chain already finalized it,
- * see {@code ProcessInstanceCompleteResumingProcessor}) or the element is ending ({@code
- * ELEMENT_TERMINATING}/{@code ELEMENT_COMPLETING}): un-parking and publishing a job in either case
- * would act on a resume this cycle no longer owns, so it stops instead of appending anything.
- *
- * <p>{@link SuspensionBehavior#PROCESS} is unconditional: the marker is still {@code RESUMING} at
- * this point, and gating would strand the instance there forever.
+ * <p>A cycle stops without appending anything if the instance is gone, its suspension marker is no
+ * longer {@code RESUMING}, or its element is ending — any of those mean this cycle no longer owns
+ * the resume.
  */
 @ExcludeAuthorizationCheck
 @NullMarked
 public final class ProcessInstanceResumeJobsProcessor
     implements TypedRecordProcessor<ProcessInstanceRecord>, SuspensionAware<ProcessInstanceRecord> {
+
+  /** Caps a cycle independently of the batch budget, bounding its walk cost even for small jobs. */
+  private static final int MAX_JOBS_PER_CYCLE = 100;
 
   private final StateWriter stateWriter;
   private final TypedCommandWriter commandWriter;
@@ -101,22 +88,61 @@ public final class ProcessInstanceResumeJobsProcessor
       return;
     }
 
-    // stops the walk after the first job it un-parks: one job per cycle, see class javadoc
-    final var resumedOne = new MutableBoolean(false);
-    suspensionJobBehavior.forEachParkedJob(
-        elementInstance,
-        (jobKey, job) -> {
-          stateWriter.appendFollowUpEvent(jobKey, JobIntent.RESUMED, job);
-          jobActivationBehavior.publishWork(jobKey, job);
-          resumedOne.set(true);
-          return false;
-        });
-
+    final var resumeValue = elementInstance.getValue();
+    final int resumed = resumeJobs(elementInstance, followUpRecordsReserve(resumeValue));
+    // a cycle always un-parks at least one job it finds, so reaching none means none are left
     final var nextIntent =
-        resumedOne.get()
-            ? ProcessInstanceIntent.RESUME_JOBS
-            : ProcessInstanceIntent.COMPLETE_RESUMING;
-    commandWriter.appendFollowUpCommand(processInstanceKey, nextIntent, elementInstance.getValue());
+        resumed == 0 ? ProcessInstanceIntent.COMPLETE_RESUMING : ProcessInstanceIntent.RESUME_JOBS;
+    commandWriter.appendFollowUpCommand(processInstanceKey, nextIntent, resumeValue);
+  }
+
+  /**
+   * Un-parks and hands out the parked jobs this cycle's record batch has room for; returns how
+   * many. Stopping short is not a failure — jobs it doesn't reach stay {@code SUSPENDED} for the
+   * next cycle.
+   *
+   * <p>The first job found is always taken even if it alone doesn't fit remaining room, so a cycle
+   * always makes progress and can't spin forever on an oversized hand-out.
+   */
+  private int resumeJobs(final ElementInstance processInstance, final int reserve) {
+    // shared across the cycle so the workers of a job type are notified once, not once per job
+    final Set<String> notifiedJobTypes = new HashSet<>();
+    final var resumed = new MutableInteger(0);
+    final var handOutsLength = new MutableInteger(0);
+    suspensionJobBehavior.forEachParkedJob(
+        processInstance,
+        (jobKey, job) -> {
+          // the hand-outs of one cycle share its record batch, so their lengths accumulate
+          final int handOutLength = BpmnJobActivationBehavior.maxHandOutLength(job);
+          if (resumed.value > 0
+              && (resumed.value >= MAX_JOBS_PER_CYCLE
+                  || !stateWriter.canWriteEventOfLength(
+                      handOutsLength.value + handOutLength + reserve))) {
+            return false;
+          }
+          stateWriter.appendFollowUpEvent(jobKey, JobIntent.RESUMED, job);
+          resumed.value++;
+          handOutsLength.value += handOutLength;
+          return jobActivationBehavior.publishWork(jobKey, job, notifiedJobTypes);
+        });
+    return resumed.value;
+  }
+
+  /**
+   * Capacity reserved for the follow-up command appended after this cycle's hand-outs, so the chain
+   * keeps making progress. Covers record metadata that the measured value length excludes.
+   */
+  private static int followUpRecordsReserve(final ProcessInstanceRecord resumeValue) {
+    return resumeValue.getLength() + EngineConfiguration.BATCH_SIZE_CALCULATION_BUFFER;
+  }
+
+  /**
+   * Forces each cycle into its own record batch — otherwise a later cycle's budget check would
+   * judge space already spent by earlier cycles, not its own.
+   */
+  @Override
+  public boolean shouldProcessResultsInSeparateBatches() {
+    return true;
   }
 
   @Override

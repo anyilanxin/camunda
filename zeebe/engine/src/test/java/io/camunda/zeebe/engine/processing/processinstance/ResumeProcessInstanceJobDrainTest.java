@@ -13,9 +13,11 @@ import io.camunda.zeebe.engine.util.EngineRule;
 import io.camunda.zeebe.model.bpmn.Bpmn;
 import io.camunda.zeebe.model.bpmn.BpmnModelInstance;
 import io.camunda.zeebe.protocol.record.Record;
+import io.camunda.zeebe.protocol.record.ValueType;
 import io.camunda.zeebe.protocol.record.intent.JobIntent;
 import io.camunda.zeebe.protocol.record.intent.ProcessInstanceIntent;
 import io.camunda.zeebe.protocol.record.value.JobBatchRecordValue;
+import io.camunda.zeebe.protocol.record.value.ProcessInstanceRecordValue;
 import io.camunda.zeebe.test.util.Strings;
 import io.camunda.zeebe.test.util.record.RecordingExporter;
 import io.camunda.zeebe.test.util.record.RecordingExporterTestWatcher;
@@ -27,11 +29,11 @@ import org.junit.Test;
 import org.junit.rules.TestWatcher;
 
 /**
- * Covers resuming the parked jobs of an instance one at a time via the {@code RESUME_JOBS} loop in
- * {@link ProcessInstanceResumeJobsProcessor}, instead of writing every job's {@code Job.RESUMED}
- * (and, for a stream-activatable job, its {@code JobBatch.ACTIVATED}) into the single batch that
- * finishes the drain. One job per cycle bounds each cycle's batch to a single job's own activation
- * regardless of how many jobs the instance parked at suspend time.
+ * Covers resuming the parked jobs of an instance via the {@code RESUME_JOBS} loop in {@link
+ * ProcessInstanceResumeJobsProcessor}, instead of writing every job's {@code Job.RESUMED} (and, for
+ * a stream-activatable job, its {@code JobBatch.ACTIVATED}) into the single batch that finishes the
+ * drain. What bounds a cycle is the record batch it writes into, so an instance whose parked jobs
+ * fit one batch resumes in one cycle while a larger one is split across as many as it needs.
  */
 public final class ResumeProcessInstanceJobDrainTest {
 
@@ -42,7 +44,7 @@ public final class ResumeProcessInstanceJobDrainTest {
   @Rule public final TestWatcher watcher = new RecordingExporterTestWatcher();
 
   @Test
-  public void shouldResumeEveryParkedJobOneCycleAtATime() {
+  public void shouldResumeEveryParkedJobBoundedByTheRecordBatch() {
     // given
     final String jobType = Strings.newRandomValidBpmnId();
     final String processId = Strings.newRandomValidBpmnId();
@@ -55,15 +57,7 @@ public final class ResumeProcessInstanceJobDrainTest {
     // when
     ENGINE.processInstance().withInstanceKey(processInstanceKey).resume();
 
-    // then - one RESUME_JOBS cycle un-parks exactly one job, plus a final cycle that finds none
-    // left and hands off to COMPLETE_RESUMING
-    final var resumeJobsCount =
-        RecordingExporter.processInstanceRecords(ProcessInstanceIntent.RESUME_JOBS)
-            .withProcessInstanceKey(processInstanceKey)
-            .limit(JOB_COUNT + 1)
-            .count();
-    assertThat(resumeJobsCount).isEqualTo(JOB_COUNT + 1);
-
+    // then - every parked job is un-parked
     final var resumedJobKeys =
         RecordingExporter.jobRecords(JobIntent.RESUMED)
             .withProcessInstanceKey(processInstanceKey)
@@ -71,6 +65,10 @@ public final class ResumeProcessInstanceJobDrainTest {
             .map(Record::getKey)
             .toList();
     assertThat(resumedJobKeys).containsExactlyInAnyOrderElementsOf(jobKeys);
+
+    // jobs this small all fit one cycle's record batch, so resume takes that cycle plus a final one
+    // that finds none left and hands off to COMPLETE_RESUMING - not a cycle per job
+    assertThat(resumeJobsCyclesUntilResumed(processInstanceKey)).isEqualTo(2);
 
     // every RESUMED job is handed out again with the priority it had before suspend
     final Record<JobBatchRecordValue> batch =
@@ -103,6 +101,26 @@ public final class ResumeProcessInstanceJobDrainTest {
         .isTrue();
     assertThat(ENGINE.jobs().withType(jobType).activate().getValue().getJobKeys())
         .containsExactly(resumedJobKey);
+  }
+
+  /**
+   * Counts the {@code RESUME_JOBS} cycles the resume of this instance took, bounded by the {@code
+   * ProcessInstance.RESUMED} that ends the chain so the count is of a finished resume.
+   */
+  private static long resumeJobsCyclesUntilResumed(final long processInstanceKey) {
+    final var resumed =
+        RecordingExporter.processInstanceRecords(ProcessInstanceIntent.RESUMED)
+            .withProcessInstanceKey(processInstanceKey)
+            .getFirst();
+    return RecordingExporter.records()
+        .limit(r -> r.getPosition() >= resumed.getPosition())
+        .withValueType(ValueType.PROCESS_INSTANCE)
+        .filter(r -> r.getIntent() == ProcessInstanceIntent.RESUME_JOBS)
+        .filter(
+            r ->
+                ((ProcessInstanceRecordValue) r.getValue()).getProcessInstanceKey()
+                    == processInstanceKey)
+        .count();
   }
 
   private static void deploy(final String processId, final String jobType) {
