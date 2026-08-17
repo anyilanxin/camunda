@@ -303,9 +303,10 @@ paths:
         backups are independent: they are neither coordinated nor rolled back together.
 
 
-        Each targeted tenant is triggered unconditionally and reports its own outcome, so a tenant
-        that already holds a backup with this id does not prevent the others from being scheduled.
-        There is no aggregated cluster-level state in the response.
+        The request is all-or-nothing: the `backupId` is checked on every targeted tenant before any
+        snapshot is scheduled, so a tenant that already holds this id, or that cannot be reached,
+        fails the whole request and no backup is started anywhere. There is no aggregated
+        cluster-level state in the response.
 
 
         Requires the cluster-admin security chain. Although this operation lists `bearerAuth` /
@@ -328,14 +329,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ClusterTakeHistoryBackupResponse'
-        "207":
-          description: >-
-            The backup was scheduled on some targeted physical tenants but not on all of them. The
-            body reports every targeted tenant, including the ones that were scheduled.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ClusterTakeHistoryBackupResponse'
         "400":
           $ref: 'common-responses.yaml#/components/responses/InvalidData'
         "401":
@@ -350,15 +343,22 @@ paths:
                 $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
         "409":
           description: >-
-            No targeted physical tenant could schedule the backup, because on every one of them the
-            id is already taken or another backup is already running. When only some targeted
-            tenants are in that state, the result is `207` instead.
+            At least one targeted physical tenant already holds a backup with this id, or already
+            has another backup running. No backup was scheduled on any tenant.
           content:
             application/problem+json:
               schema:
                 $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
         "500":
-          $ref: 'common-responses.yaml#/components/responses/InternalServerError'
+          description: >-
+            The backup could not be scheduled on every targeted physical tenant. The check that
+            precedes the fan-out rejects the request before anything is scheduled, but a failure
+            during the fan-out itself can leave snapshots behind on the tenants already reached, so
+            delete this backup id before retrying.
+          content:
+            application/problem+json:
+              schema:
+                $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
         "503":
           $ref: 'common-responses.yaml#/components/responses/ServiceUnavailable'
       x-added-in-version: "8.10"
@@ -379,8 +379,9 @@ paths:
         listed under it.
 
 
-        A physical tenant whose backups could not be read at all contributes no entry to `items`,
-        and is reported in `failedTenants` instead.
+        The request is all-or-nothing: a physical tenant whose backups cannot be read fails the
+        whole request rather than silently dropping out of the listing. Narrow the request with
+        `physicalTenantId` to list the backups of the tenants that can still be read.
 
 
         Requires the cluster-admin security chain. Although this operation lists `bearerAuth` /
@@ -411,19 +412,15 @@ paths:
             default: true
       responses:
         "200":
-          description: The history backups of every targeted physical tenant.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ClusterHistoryBackupListResponse'
-        "207":
           description: >-
-            The backups of some targeted physical tenants could not be read. The body reports the
-            backups of the tenants that were read, and names the ones that were not.
+            The history backups of every targeted physical tenant, grouped by backup id. Empty when
+            every targeted tenant was read and none of them holds a matching backup.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ClusterHistoryBackupListResponse'
+                type: array
+                items:
+                  $ref: '#/components/schemas/ClusterHistoryBackupInfo'
         "400":
           $ref: 'common-responses.yaml#/components/responses/InvalidData'
         "401":
@@ -437,7 +434,7 @@ paths:
               schema:
                 $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
         "500":
-          $ref: 'common-responses.yaml#/components/responses/InternalServerError'
+          $ref: '#/components/responses/ClusterHistoryBackupTenantUnreadable'
         "503":
           $ref: 'common-responses.yaml#/components/responses/ServiceUnavailable'
       x-added-in-version: "8.10"
@@ -472,6 +469,11 @@ paths:
         observation rather than a failure.
 
 
+        The request is all-or-nothing: a physical tenant whose state cannot be read fails the whole
+        request. Narrow the request with `physicalTenantId` to read the tenants that can still be
+        reached.
+
+
         Requires the cluster-admin security chain. Although this operation lists `bearerAuth` /
         `basicAuth` like the rest of the Orchestration Cluster API, it does not accept an
         Orchestration Cluster user's credentials — only the separate cluster-admin credentials are
@@ -494,14 +496,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ClusterHistoryBackupInfo'
-        "207":
-          description: >-
-            Some targeted physical tenants could not be read. The body reports every targeted
-            tenant, including the ones that were read.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ClusterHistoryBackupInfo'
         "400":
           $ref: 'common-responses.yaml#/components/responses/InvalidData'
         "401":
@@ -517,7 +511,7 @@ paths:
               schema:
                 $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
         "500":
-          $ref: 'common-responses.yaml#/components/responses/InternalServerError'
+          $ref: '#/components/responses/ClusterHistoryBackupTenantUnreadable'
         "503":
           $ref: 'common-responses.yaml#/components/responses/ServiceUnavailable'
       x-added-in-version: "8.10"
@@ -537,6 +531,12 @@ paths:
         reached the requested end state, so it counts as deleted rather than as a failure.
 
 
+        The request is all-or-nothing: a physical tenant the backup cannot be deleted from fails the
+        whole request, and the deletions that already succeeded on other tenants are not undone.
+        Narrow the request with `physicalTenantId` to delete from the tenants that can still be
+        reached.
+
+
         Requires the cluster-admin security chain. Although this operation lists `bearerAuth` /
         `basicAuth` like the rest of the Orchestration Cluster API, it does not accept an
         Orchestration Cluster user's credentials — only the separate cluster-admin credentials are
@@ -553,16 +553,8 @@ paths:
       responses:
         "204":
           description: >-
-            No targeted physical tenant holds the backup any more, either because it was deleted or
-            because it was already absent.
-        "207":
-          description: >-
-            The backup was removed from some targeted physical tenants but not from all of them.
-            The body reports every targeted tenant, including the ones it was removed from.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ClusterHistoryBackupDeletionResponse'
+            No targeted physical tenant holds the backup any more, because it was deleted from every
+            tenant that held it. At least one tenant held it.
         "400":
           $ref: 'common-responses.yaml#/components/responses/InvalidData'
         "401":
@@ -570,13 +562,22 @@ paths:
         "403":
           $ref: '#/components/responses/ClusterHistoryBackupForbidden'
         "404":
-          description: The requested `physicalTenantId` does not exist in this cluster.
+          description: >-
+            The requested `physicalTenantId` does not exist in this cluster, or every targeted
+            physical tenant was reached and none of them holds a backup with the given id.
           content:
             application/problem+json:
               schema:
                 $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
         "500":
-          $ref: 'common-responses.yaml#/components/responses/InternalServerError'
+          description: >-
+            The backup could not be deleted from every targeted physical tenant, so it may still
+            exist on some of them. The deletions that already succeeded are not undone; the call is
+            idempotent and can be retried.
+          content:
+            application/problem+json:
+              schema:
+                $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
         "503":
           $ref: 'common-responses.yaml#/components/responses/ServiceUnavailable'
       x-added-in-version: "8.10"
@@ -591,6 +592,16 @@ components:
         cannot serve history backups. Unlike the per-physical-tenant backup endpoints, the
         cluster-admin surface performs no fine-grained authorization, so a missing `BACKUP`
         permission is never the reason.
+      content:
+        application/problem+json:
+          schema:
+            $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
+
+    ClusterHistoryBackupTenantUnreadable:
+      description: >-
+        At least one targeted physical tenant could not be read, so the cluster-wide answer would be
+        incomplete. Narrow the request with `physicalTenantId` to work with the tenants that can
+        still be reached.
       content:
         application/problem+json:
           schema:
@@ -766,8 +777,8 @@ components:
 
     ClusterTakeHistoryBackupResponse:
       description: >-
-        The outcome of taking a history backup on every targeted physical tenant. No cluster-level
-        state is aggregated from the per-tenant outcomes.
+        The snapshots scheduled on every targeted physical tenant. No cluster-level state is
+        aggregated from the per-tenant outcomes.
       type: object
       required:
         - backupId
@@ -784,38 +795,25 @@ components:
             $ref: '#/components/schemas/ClusterHistoryBackupTakeResult'
 
     ClusterHistoryBackupTakeResult:
-      description: The outcome of taking a history backup on a single physical tenant.
+      description: >-
+        The snapshots scheduled on a single physical tenant. Only successfully scheduled tenants are
+        reported: the request fails as a whole if any targeted tenant could not schedule the backup.
       type: object
       required:
         - physicalTenantId
-        - state
         - scheduledSnapshots
-        - failureReason
       properties:
         physicalTenantId:
           description: The id of the physical tenant.
           type: string
           example: default
-        state:
-          description: Whether the backup was scheduled on this physical tenant.
-          allOf:
-            - $ref: '#/components/schemas/ClusterHistoryBackupTakeState'
         scheduledSnapshots:
-          description: >-
-            The names of the snapshots scheduled on this physical tenant. Empty unless the state is
-            `SCHEDULED`.
+          description: The names of the snapshots scheduled on this physical tenant.
           type: array
           items:
             type: string
             description: The name of a scheduled snapshot.
             example: camunda_webapps_1_8.10.0_part_1_of_6
-        failureReason:
-          description: >-
-            Why the backup was not scheduled on this physical tenant. Null when the state is
-            `SCHEDULED`.
-          type: string
-          nullable: true
-          example: A backup with id 42 already exists
 
     ClusterHistoryBackupInfo:
       description: >-
@@ -859,121 +857,26 @@ components:
             - $ref: '#/components/schemas/ClusterHistoryBackupTenantState'
         failureReason:
           description: >-
-            The reason reported by the secondary storage when the state is `FAILED`, or the cause
-            when the state is `UNAVAILABLE` or `ERROR`. Null otherwise.
+            The reason reported by the secondary storage when the state is `FAILED`. Null otherwise.
           type: string
           nullable: true
           example: ""
         details:
           description: >-
             Detailed status of the backup per snapshot on this physical tenant. Empty when the
-            tenant does not hold the backup or could not be read.
+            tenant does not hold the backup.
           type: array
           items:
             $ref: 'backups.yaml#/components/schemas/HistoryBackupSnapshotInfo'
-
-    ClusterHistoryBackupListResponse:
-      description: >-
-        The history backups found across the targeted physical tenants, grouped by backup id,
-        together with the physical tenants whose backups could not be read.
-      type: object
-      required:
-        - items
-        - failedTenants
-      properties:
-        items:
-          description: >-
-            The backups found, grouped by backup id, most recent first by snapshot start time. Only
-            the physical tenants that hold a given id are listed under it.
-          type: array
-          items:
-            $ref: '#/components/schemas/ClusterHistoryBackupInfo'
-        failedTenants:
-          description: >-
-            The physical tenants whose backups could not be read, and which therefore contribute
-            nothing to `items`. A tenant that was read and holds no matching backup is not listed
-            here: that is a successful read with no results, not a failure. Empty when every
-            targeted tenant was read.
-          type: array
-          items:
-            $ref: '#/components/schemas/ClusterHistoryBackupFailedTenant'
-
-    ClusterHistoryBackupFailedTenant:
-      description: A physical tenant whose history backups could not be read.
-      type: object
-      required:
-        - physicalTenantId
-        - state
-        - failureReason
-      properties:
-        physicalTenantId:
-          description: The id of the physical tenant.
-          type: string
-          example: default
-        state:
-          description: >-
-            Why the physical tenant could not be read. Always `UNAVAILABLE` or `ERROR`; the other
-            members of the enum describe a backup rather than a tenant.
-          allOf:
-            - $ref: '#/components/schemas/ClusterHistoryBackupTenantState'
-        failureReason:
-          description: The cause, as reported by the physical tenant's secondary storage.
-          type: string
-          nullable: true
-          example: Backup repository camunda-backups does not exist
-
-    ClusterHistoryBackupDeletionResponse:
-      description: >-
-        The outcome of deleting a history backup on every targeted physical tenant. Only returned
-        for a mixed outcome; when every targeted tenant reached the requested end state, the
-        response is `204` with no body.
-      type: object
-      required:
-        - backupId
-        - physicalTenants
-      properties:
-        backupId:
-          description: The id of the backup that was requested to be deleted.
-          allOf:
-            - $ref: 'backups.yaml#/components/schemas/BackupId'
-        physicalTenants:
-          description: The outcome for each targeted physical tenant, ordered by physical tenant id.
-          type: array
-          items:
-            $ref: '#/components/schemas/ClusterHistoryBackupDeletionResult'
-
-    ClusterHistoryBackupDeletionResult:
-      description: The outcome of deleting a history backup on a single physical tenant.
-      type: object
-      required:
-        - physicalTenantId
-        - state
-        - failureReason
-      properties:
-        physicalTenantId:
-          description: The id of the physical tenant.
-          type: string
-          example: default
-        state:
-          description: Whether the backup is gone from this physical tenant.
-          allOf:
-            - $ref: '#/components/schemas/ClusterHistoryBackupDeleteState'
-        failureReason:
-          description: >-
-            Why the backup could not be deleted from this physical tenant. Null when the state is
-            `DELETED` or `NOT_FOUND`.
-          type: string
-          nullable: true
-          example: ""
 
     ClusterHistoryBackupTenantState:
       title: Cluster History Backup Tenant State
       description: >-
         What a physical tenant reports for a history backup id: the per-tenant
         `HistoryBackupStateCode` extended with `NOT_FOUND` for a tenant that was read and does not
-        hold the backup, and with `UNAVAILABLE` and `ERROR` for a tenant whose state could not be
-        observed at all. `NOT_FOUND` is a successful observation, not a failure — a backup that only
-        some physical tenants hold is a supported outcome.
+        hold the backup. `NOT_FOUND` is a successful observation, not a failure — a backup that only
+        some physical tenants hold is a supported outcome. There is no state for a tenant that could
+        not be read at all, because such a tenant fails the whole request.
       type: string
       enum:
         - IN_PROGRESS
@@ -982,36 +885,4 @@ components:
         - INCOMPLETE
         - INCOMPATIBLE
         - NOT_FOUND
-        - UNAVAILABLE
-        - ERROR
       example: COMPLETED
-
-    ClusterHistoryBackupTakeState:
-      title: Cluster History Backup Take State
-      description: >-
-        The outcome of taking a history backup on a single physical tenant. `SCHEDULED` is the only
-        success. `ALREADY_EXISTS` and `ALREADY_RUNNING` mean the tenant was reached but refused the
-        id; `UNAVAILABLE` and `ERROR` mean it could not be reached or failed for another reason.
-      type: string
-      enum:
-        - SCHEDULED
-        - ALREADY_EXISTS
-        - ALREADY_RUNNING
-        - UNAVAILABLE
-        - ERROR
-      example: SCHEDULED
-
-    ClusterHistoryBackupDeleteState:
-      title: Cluster History Backup Delete State
-      description: >-
-        The outcome of deleting a history backup on a single physical tenant. `DELETED` and
-        `NOT_FOUND` are both successes: the requested end state, the backup no longer existing on
-        that tenant, was reached either way. `UNAVAILABLE` and `ERROR` mean the tenant could not be
-        reached or failed for another reason, so the backup may still exist there.
-      type: string
-      enum:
-        - DELETED
-        - NOT_FOUND
-        - UNAVAILABLE
-        - ERROR
-      example: DELETED
