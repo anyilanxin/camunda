@@ -31,6 +31,13 @@ import org.jspecify.annotations.NullMarked;
  * are left, it appends {@code COMPLETE_RESUMING} to hand the resume finalization off to {@link
  * ProcessInstanceCompleteResumingProcessor}.
  *
+ * <p>{@code RESUMED} makes a job {@code ACTIVATABLE} regardless of whether it was suspended from
+ * plain {@code ACTIVATABLE} or from {@code WAITING_FOR_SECRET_RESOLUTION} - suspension does not
+ * keep the distinction, see {@code JobSuspendedApplier}. Publishing unconditionally is safe: {@code
+ * publishWork} itself checks every secret reference before pushing and restarts resolution instead
+ * of pushing a placeholder when one is not cached (see {@code JobSuspensionSecretResumeTest} for
+ * the resume-specific regression coverage of that path).
+ *
  * <p>One job per cycle instead of all of them in this command's own batch: un-parking a job that a
  * stream is waiting for also appends a {@code JobBatch.ACTIVATED} with its fetched variables.
  * Written in one batch per instance, that can exceed the max record batch size on a large instance
