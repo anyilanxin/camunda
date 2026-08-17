@@ -17,27 +17,23 @@ import io.camunda.zeebe.protocol.record.intent.JobIntent;
 import java.util.ArrayDeque;
 import java.util.EnumSet;
 import java.util.Set;
-import java.util.function.Function;
+import java.util.function.Predicate;
 import org.jspecify.annotations.NullMarked;
-import org.jspecify.annotations.Nullable;
 
 /**
- * Parks jobs of a process instance so they are no longer handed out while the instance is
- * suspended, and finds them again one at a time so resume can un-park them without writing every
- * job of a large instance into a single record batch.
+ * Parks and un-parks the jobs of a process instance while it is suspended, walking its
+ * element-instance tree in bounded batches.
  *
- * <p>Jobs of called child instances are left untouched. {@link ElementInstanceState#getChildren}
- * does not return a child instance's root for the given element instance key, so the walk never
- * reaches those jobs. The {@code processInstanceKey} filter below is only a defensive check of that
- * boundary.
+ * <p>Jobs of called child instances are untouched — {@link ElementInstanceState#getChildren} never
+ * returns a child instance's root, so the walk can't reach them; the {@code processInstanceKey}
+ * filter below is a defensive backstop for that.
  */
 @NullMarked
 public final class ProcessInstanceSuspensionJobBehavior {
 
   /**
-   * States that {@link JobIntent#SUSPENDED} may leave. Matches {@code JobSuspendedApplier}: secret
-   * waiting is overridden so a later secret reactivation cannot put the job back into the hand-out
-   * index while the process instance is still suspended.
+   * States {@link JobIntent#SUSPENDED} may leave from; includes secret-waiting so a later
+   * resolution can't reactivate a job while its instance stays suspended.
    */
   private static final Set<State> SUSPENDABLE_STATES =
       EnumSet.of(State.ACTIVATABLE, State.WAITING_FOR_SECRET_RESOLUTION);
@@ -58,11 +54,7 @@ public final class ProcessInstanceSuspensionJobBehavior {
     this.stateWriter = stateWriter;
   }
 
-  /**
-   * Appends {@link JobIntent#SUSPENDED} for every suspendable job of the process instance ({@link
-   * State#ACTIVATABLE} and {@link State#WAITING_FOR_SECRET_RESOLUTION}), which parks each job out
-   * of the hand-out index.
-   */
+  /** Appends {@link JobIntent#SUSPENDED} for every job in {@link #SUSPENDABLE_STATES}. */
   public void suspendJobs(final long processInstanceKey) {
     final var processInstance = elementInstanceState.getInstance(processInstanceKey);
     if (processInstance == null) {
@@ -70,61 +62,70 @@ public final class ProcessInstanceSuspensionJobBehavior {
     }
     walk(
         processInstance,
-        elementInstance -> {
-          final var job = jobInStates(elementInstance, SUSPENDABLE_STATES);
-          if (job != null) {
-            stateWriter.appendFollowUpEvent(job.jobKey(), JobIntent.SUSPENDED, job.job());
-          }
-          return null; // never stop early: every suspendable job must be parked
-        });
+        // never stops early: every suspendable job must be parked
+        elementInstance ->
+            visitJobInStates(
+                elementInstance,
+                SUSPENDABLE_STATES,
+                (jobKey, job) -> {
+                  stateWriter.appendFollowUpEvent(jobKey, JobIntent.SUSPENDED, job);
+                  return true;
+                }));
   }
 
   /**
-   * Finds the first still-parked job of the process instance ({@link State#SUSPENDED}), without
-   * changing its state. Returns as soon as one is found instead of walking the rest of the
-   * instance, so a caller can un-park jobs one at a time across several commands instead of in a
-   * single batch; see {@code ProcessInstanceResumeJobsProcessor}. Takes the already-loaded root
-   * element instance so a per-cycle caller does not re-read it from state.
+   * Visits {@link State#SUSPENDED} jobs of the process instance until {@code visitor} stops the
+   * walk, without changing their state. Takes the already-loaded root so a per-cycle caller doesn't
+   * re-read it.
    */
-  public @Nullable ParkedJob findNextParkedJob(final ElementInstance processInstance) {
-    return walk(processInstance, elementInstance -> jobInStates(elementInstance, RESUMABLE_STATES));
+  public void forEachParkedJob(final ElementInstance processInstance, final JobVisitor visitor) {
+    walk(
+        processInstance,
+        elementInstance -> visitJobInStates(elementInstance, RESUMABLE_STATES, visitor));
   }
 
   /**
-   * Walks the element-instance tree of the process breadth-first, calling {@code visitor} for each
-   * element until it returns a non-null job, which the walk then returns; a visitor that always
-   * returns null visits the whole tree. A queue instead of recursion keeps a deeply nested instance
-   * from blowing the stack.
+   * Walks the element-instance tree breadth-first, calling {@code visitor} per element until it
+   * returns {@code false}. A queue (not recursion) avoids blowing the stack on a deep instance.
    */
-  private @Nullable ParkedJob walk(
-      final ElementInstance root, final Function<ElementInstance, @Nullable ParkedJob> visitor) {
+  private void walk(final ElementInstance root, final Predicate<ElementInstance> visitor) {
     final long processInstanceKey = root.getValue().getProcessInstanceKey();
     final var elementInstances = new ArrayDeque<ElementInstance>();
     elementInstances.add(root);
     while (!elementInstances.isEmpty()) {
       final var elementInstance = elementInstances.poll();
-      final var job = visitor.apply(elementInstance);
-      if (job != null) {
-        return job;
+      if (!visitor.test(elementInstance)) {
+        return;
       }
       // defensive invariant, see class javadoc: getChildren never returns a child instance's root
       elementInstanceState.getChildren(elementInstance.getKey()).stream()
           .filter(child -> child.getValue().getProcessInstanceKey() == processInstanceKey)
           .forEach(elementInstances::add);
     }
-    return null;
   }
 
-  private @Nullable ParkedJob jobInStates(
-      final ElementInstance elementInstance, final Set<State> states) {
+  /**
+   * Passes this element's job to {@code visitor} if it is in one of {@code states}; otherwise
+   * continues the walk.
+   */
+  private boolean visitJobInStates(
+      final ElementInstance elementInstance, final Set<State> states, final JobVisitor visitor) {
     final long jobKey = elementInstance.getJobKey();
     if (jobKey <= 0 || !states.contains(jobState.getState(jobKey))) {
-      return null;
+      return true;
     }
     final var job = jobState.getJob(jobKey);
-    return job == null ? null : new ParkedJob(jobKey, job);
+    return job == null || visitor.visit(jobKey, job);
   }
 
-  /** A job of the process instance in one of the states {@link #jobInStates} filters on. */
-  public record ParkedJob(long jobKey, JobRecord job) {}
+  /** Visits one job of the process instance and reports whether the walk continues. */
+  @FunctionalInterface
+  public interface JobVisitor {
+
+    /**
+     * @param job valid only for this call — the job state reuses one record instance on every read,
+     *     so copy what you need rather than hold the reference.
+     */
+    boolean visit(long jobKey, JobRecord job);
+  }
 }

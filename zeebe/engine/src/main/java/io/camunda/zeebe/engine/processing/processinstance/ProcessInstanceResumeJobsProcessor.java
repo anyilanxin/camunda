@@ -22,6 +22,7 @@ import io.camunda.zeebe.protocol.impl.record.value.processinstance.ProcessInstan
 import io.camunda.zeebe.protocol.record.intent.JobIntent;
 import io.camunda.zeebe.protocol.record.intent.ProcessInstanceIntent;
 import io.camunda.zeebe.stream.api.records.TypedRecord;
+import org.agrona.collections.MutableBoolean;
 import org.jspecify.annotations.NullMarked;
 
 /**
@@ -100,17 +101,22 @@ public final class ProcessInstanceResumeJobsProcessor
       return;
     }
 
-    final var parkedJob = suspensionJobBehavior.findNextParkedJob(elementInstance);
-    if (parkedJob == null) {
-      commandWriter.appendFollowUpCommand(
-          processInstanceKey, ProcessInstanceIntent.COMPLETE_RESUMING, elementInstance.getValue());
-      return;
-    }
+    // stops the walk after the first job it un-parks: one job per cycle, see class javadoc
+    final var resumedOne = new MutableBoolean(false);
+    suspensionJobBehavior.forEachParkedJob(
+        elementInstance,
+        (jobKey, job) -> {
+          stateWriter.appendFollowUpEvent(jobKey, JobIntent.RESUMED, job);
+          jobActivationBehavior.publishWork(jobKey, job);
+          resumedOne.set(true);
+          return false;
+        });
 
-    stateWriter.appendFollowUpEvent(parkedJob.jobKey(), JobIntent.RESUMED, parkedJob.job());
-    jobActivationBehavior.publishWork(parkedJob.jobKey(), parkedJob.job());
-    commandWriter.appendFollowUpCommand(
-        processInstanceKey, ProcessInstanceIntent.RESUME_JOBS, elementInstance.getValue());
+    final var nextIntent =
+        resumedOne.get()
+            ? ProcessInstanceIntent.RESUME_JOBS
+            : ProcessInstanceIntent.COMPLETE_RESUMING;
+    commandWriter.appendFollowUpCommand(processInstanceKey, nextIntent, elementInstance.getValue());
   }
 
   @Override
