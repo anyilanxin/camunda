@@ -330,7 +330,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ClusterTakeHistoryBackupResponse'
         "400":
-          $ref: 'common-responses.yaml#/components/responses/InvalidData'
+          $ref: '#/components/responses/ClusterHistoryBackupInvalidRequest'
         "401":
           $ref: 'common-responses.yaml#/components/responses/Unauthorized'
         "403":
@@ -422,7 +422,7 @@ paths:
                 items:
                   $ref: '#/components/schemas/ClusterHistoryBackupInfo'
         "400":
-          $ref: 'common-responses.yaml#/components/responses/InvalidData'
+          $ref: '#/components/responses/ClusterHistoryBackupInvalidRequest'
         "401":
           $ref: 'common-responses.yaml#/components/responses/Unauthorized'
         "403":
@@ -434,7 +434,7 @@ paths:
               schema:
                 $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
         "500":
-          $ref: '#/components/responses/ClusterHistoryBackupTenantUnreadable'
+          $ref: 'common-responses.yaml#/components/responses/InternalServerError'
         "503":
           $ref: 'common-responses.yaml#/components/responses/ServiceUnavailable'
       x-added-in-version: "8.10"
@@ -497,7 +497,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ClusterHistoryBackupInfo'
         "400":
-          $ref: 'common-responses.yaml#/components/responses/InvalidData'
+          $ref: '#/components/responses/ClusterHistoryBackupInvalidRequest'
         "401":
           $ref: 'common-responses.yaml#/components/responses/Unauthorized'
         "403":
@@ -511,7 +511,7 @@ paths:
               schema:
                 $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
         "500":
-          $ref: '#/components/responses/ClusterHistoryBackupTenantUnreadable'
+          $ref: 'common-responses.yaml#/components/responses/InternalServerError'
         "503":
           $ref: 'common-responses.yaml#/components/responses/ServiceUnavailable'
       x-added-in-version: "8.10"
@@ -556,7 +556,7 @@ paths:
             No targeted physical tenant holds the backup any more, because it was deleted from every
             tenant that held it. At least one tenant held it.
         "400":
-          $ref: 'common-responses.yaml#/components/responses/InvalidData'
+          $ref: '#/components/responses/ClusterHistoryBackupInvalidRequest'
         "401":
           $ref: 'common-responses.yaml#/components/responses/Unauthorized'
         "403":
@@ -572,8 +572,8 @@ paths:
         "500":
           description: >-
             The backup could not be deleted from every targeted physical tenant, so it may still
-            exist on some of them. The deletions that already succeeded are not undone; the call is
-            idempotent and can be retried.
+            exist on some of them. The deletions that already succeeded are not undone, so a retry
+            has only the remaining tenants left to reach.
           content:
             application/problem+json:
               schema:
@@ -597,11 +597,13 @@ components:
           schema:
             $ref: 'problem-detail.yaml#/components/schemas/ProblemDetail'
 
-    ClusterHistoryBackupTenantUnreadable:
+    ClusterHistoryBackupInvalidRequest:
       description: >-
-        At least one targeted physical tenant could not be read, so the cluster-wide answer would be
-        incomplete. Narrow the request with `physicalTenantId` to work with the tenants that can
-        still be reached.
+        The request is malformed — an invalid `backupId` or `prefix`, for instance — or a targeted
+        physical tenant's snapshot repository is absent from the store. The latter is a
+        configuration fault rather than an absent backup, and the per-physical-tenant endpoints
+        answer `400` for it too. Narrow the request with `physicalTenantId` to work with the tenants
+        whose repository is configured.
       content:
         application/problem+json:
           schema:
