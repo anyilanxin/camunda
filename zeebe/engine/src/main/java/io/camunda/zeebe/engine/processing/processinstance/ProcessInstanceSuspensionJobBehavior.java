@@ -106,10 +106,7 @@ public final class ProcessInstanceSuspensionJobBehavior {
           }
           final var job = jobState.getJob(jobKey);
           if (job == null) {
-            // index entry with no backing job record: an inconsistency between
-            // JOBS_BY_PROCESS_INSTANCE and JOBS, so skip it defensively rather than fail the
-            // cycle, but log it since silently ignoring index corruption on this hot path would
-            // otherwise leave it invisible.
+            // index entry with no backing job record; skip but log the inconsistency
             LOG.warn(
                 "Expected to find job with key {} while resuming process instance {}, but no job"
                     + " found",

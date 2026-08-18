@@ -63,8 +63,6 @@ public final class JobSuspendedApplier implements TypedEventApplier<JobIntent, J
     }
     jobState.updateJobState(key, State.SUSPENDED);
     jobState.makeJobNotActivatable(key, storedJob);
-    // Uses storedJob, not value, for the same reason as makeJobNotActivatable above: a mismatched
-    // event value must not leave a ghost or missing index entry.
     jobState.indexJobByProcessInstance(storedJob.getProcessInstanceKey(), key);
   }
 }

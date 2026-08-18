@@ -378,13 +378,9 @@ public enum ZbColumnFamilies implements EnumValue, ScopedColumnFamily {
    * Indexes every job of a process instance for O(1) lookup during suspend/resume, keyed
    * [processInstanceKey | jobKey].
    *
-   * <p>Completeness caveat: entries are written on job creation (8.10+) and backfilled for jobs
-   * that predate that by {@code JobSuspendedApplier}, which indexes a job's entry the moment it
-   * actually becomes {@code SUSPENDED}. No startup migration is needed to catch a job already
-   * {@code SUSPENDED} in an older snapshot, since process instance suspension does not exist in any
-   * version before this feature — no snapshot can hold such a job that this applier hasn't already
-   * backfilled. This still must not be treated as an authoritative "all jobs of this instance" list
-   * — a pre-8.10 job that has never been suspended (e.g. still {@code ACTIVATABLE}) has no entry.
+   * <p>Filled on job creation (8.10+) and backfilled on suspension for older jobs, so it is
+   * complete for every currently {@code SUSPENDED} job but not an authoritative "all jobs of this
+   * instance" list.
    */
   JOBS_BY_PROCESS_INSTANCE(163, PARTITION_LOCAL);
 

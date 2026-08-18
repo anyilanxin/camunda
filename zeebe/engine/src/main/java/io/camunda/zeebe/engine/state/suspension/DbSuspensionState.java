@@ -80,21 +80,10 @@ public final class DbSuspensionState implements MutableSuspensionState {
   public void setSuspensionState(final long key, final SuspensionState.State state) {
     processInstanceKey.wrapLong(key);
     suspensionMarkerValue.setState(state);
-    // General invariant for this method, not just for lastResumedJobKey: suspensionMarkerValue is
-    // the ONE instance every method in this class shares, and this method upserts it as a whole
-    // without reading it first. Any property added to SuspensionMarkerValue in the future that is
-    // scoped to one suspend/resume episode (as opposed to persisting across episodes) must be
-    // explicitly reset here too, or a stale value left over from whichever process instance last
-    // wrote to this shared object leaks onto this (possibly unrelated) process instance's fresh
-    // row. Setting a state always starts a new episode from this method's perspective — either a
-    // fresh suspend (the cursor is irrelevant) or a first-time transition to RESUMING (the cursor
-    // must start at -1) — so resetting lastResumedJobKey here is always correct.
-    //
-    // This does NOT run on a restart of an in-flight resume: ProcessInstanceResumeProcessor does
-    // not call setSuspensionState again when RESUME arrives while already RESUMING, it only
-    // re-appends a DRAIN command. So a cursor from a stalled-then-restarted resume is correctly
-    // preserved. Do not "fix" this into resetting on every RESUMING transition, including
-    // restarts.
+    // suspensionMarkerValue is shared across all process instances, so it must be reset here or a
+    // stale cursor from another instance's prior write would leak onto this one's fresh marker.
+    // Not reached on a resume restart, since that re-appends a DRAIN command instead of calling
+    // this method again, so an in-flight cursor is preserved correctly.
     suspensionMarkerValue.setLastResumedJobKey(-1L);
     suspensionColumnFamily.upsert(processInstanceKey, suspensionMarkerValue);
   }

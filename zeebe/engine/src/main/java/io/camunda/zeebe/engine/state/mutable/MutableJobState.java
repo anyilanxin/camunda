@@ -129,10 +129,7 @@ public interface MutableJobState extends JobState {
 
   /**
    * Idempotently associates a job with its process instance in the {@code JOBS_BY_PROCESS_INSTANCE}
-   * index. Exists for callers that need to add an index entry outside job creation itself — in
-   * particular {@code JobSuspendedApplier}, which backfills the entry for a job that predates the
-   * index at the moment it is actually suspended. Upserts, so calling it for a job that already has
-   * an entry is a safe no-op.
+   * index. Used by {@code JobSuspendedApplier} to backfill jobs that predate the index.
    */
   void indexJobByProcessInstance(long processInstanceKey, long jobKey);
 }
