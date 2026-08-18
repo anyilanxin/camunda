@@ -10,8 +10,10 @@ package io.camunda.zeebe.engine.state.appliers;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.camunda.zeebe.engine.state.immutable.JobState.State;
+import io.camunda.zeebe.engine.state.immutable.SuspensionState;
 import io.camunda.zeebe.engine.state.mutable.MutableJobState;
 import io.camunda.zeebe.engine.state.mutable.MutableProcessingState;
+import io.camunda.zeebe.engine.state.mutable.MutableSuspensionState;
 import io.camunda.zeebe.engine.util.ProcessingStateExtension;
 import io.camunda.zeebe.protocol.impl.record.value.job.JobRecord;
 import io.camunda.zeebe.protocol.record.value.TenantOwned;
@@ -28,12 +30,14 @@ public class JobResumedApplierTest {
   private MutableProcessingState processingState;
 
   private MutableJobState jobState;
+  private MutableSuspensionState suspensionState;
   private JobSuspendedApplier suspendedApplier;
   private JobResumedApplier applier;
 
   @BeforeEach
   public void setup() {
     jobState = processingState.getJobState();
+    suspensionState = processingState.getSuspensionState();
     suspendedApplier = new JobSuspendedApplier(processingState);
     applier = new JobResumedApplier(processingState);
   }
@@ -104,6 +108,40 @@ public class JobResumedApplierTest {
     // when / then - no exception
     applier.applyState(jobKey, record);
     assertThat(jobState.getState(jobKey)).isEqualTo(State.NOT_FOUND);
+  }
+
+  @Test
+  void shouldAdvanceResumeCursorToResumedJobKey() {
+    // given
+    final long processInstanceKey = 10L;
+    final long jobKey = 5L;
+    final var record = jobRecord().setProcessInstanceKey(processInstanceKey);
+    createActivatableJob(jobKey, record);
+    suspendedApplier.applyState(jobKey, record);
+    suspensionState.setSuspensionState(processInstanceKey, SuspensionState.State.RESUMING);
+
+    // when
+    applier.applyState(jobKey, record);
+
+    // then
+    assertThat(suspensionState.getLastResumedJobKey(processInstanceKey)).isEqualTo(jobKey);
+  }
+
+  @Test
+  void shouldNotAdvanceResumeCursorForJobThatWasNeverParked() {
+    // given
+    final long processInstanceKey = 11L;
+    final long jobKey = 6L;
+    final var record = jobRecord().setProcessInstanceKey(processInstanceKey);
+    createActivatableJob(jobKey, record);
+    jobState.activate(jobKey, record);
+    suspensionState.setSuspensionState(processInstanceKey, SuspensionState.State.RESUMING);
+
+    // when
+    applier.applyState(jobKey, record);
+
+    // then
+    assertThat(suspensionState.getLastResumedJobKey(processInstanceKey)).isEqualTo(-1L);
   }
 
   @Test

@@ -56,6 +56,14 @@ public interface SuspensionState {
    */
   Optional<BufferedCommand> getOldestBufferedCommand(long processInstanceKey);
 
+  /**
+   * @return the job key of the last job this resume un-parked, or {@code -1} if the process
+   *     instance has no suspension marker, or has one but has not yet resumed a job under it (same
+   *     "negative means start at the beginning" convention as {@code
+   *     DbElementInstanceState#forEachChild}'s startAtKey).
+   */
+  long getLastResumedJobKey(long processInstanceKey);
+
   @FunctionalInterface
   interface BufferedCommandVisitor {
     void visit(long bufferedCommandKey, ProcessInstanceBufferedCommandRecordValue command);

@@ -117,6 +117,75 @@ public final class SuspensionStateTest {
   }
 
   @Test
+  public void shouldReturnSentinelLastResumedJobKeyWhenNoMarkerExists() {
+    // given
+    final long processInstanceKey = 1L;
+
+    // when
+    final var lastResumedJobKey = suspensionState.getLastResumedJobKey(processInstanceKey);
+
+    // then
+    assertThat(lastResumedJobKey).isEqualTo(-1L);
+  }
+
+  @Test
+  public void shouldStartLastResumedJobKeyAtSentinelWhenSettingFreshSuspensionState() {
+    // given
+    final long processInstanceKey = 1L;
+
+    // when
+    suspensionState.setSuspensionState(processInstanceKey, State.SUSPENDED);
+
+    // then
+    assertThat(suspensionState.getLastResumedJobKey(processInstanceKey)).isEqualTo(-1L);
+  }
+
+  @Test
+  public void shouldSetAndGetLastResumedJobKeyWithoutAffectingSuspensionState() {
+    // given
+    final long processInstanceKey = 1L;
+    suspensionState.setSuspensionState(processInstanceKey, State.RESUMING);
+
+    // when
+    suspensionState.setLastResumedJobKey(processInstanceKey, 500L);
+
+    // then
+    assertThat(suspensionState.getLastResumedJobKey(processInstanceKey)).isEqualTo(500L);
+    assertThat(suspensionState.getSuspensionState(processInstanceKey)).isEqualTo(State.RESUMING);
+  }
+
+  @Test
+  public void shouldNotCreateMarkerWhenSettingLastResumedJobKeyWithoutOne() {
+    // given
+    final long processInstanceKey = 1L;
+
+    // when
+    suspensionState.setLastResumedJobKey(processInstanceKey, 500L);
+
+    // then
+    assertThat(suspensionState.getSuspensionState(processInstanceKey)).isNull();
+    assertThat(suspensionState.getLastResumedJobKey(processInstanceKey)).isEqualTo(-1L);
+  }
+
+  @Test
+  public void shouldNotLeakLastResumedJobKeyAcrossProcessInstances() {
+    // given - process instance A resumes a job and its cursor advances
+    final long processInstanceKeyA = 1L;
+    suspensionState.setSuspensionState(processInstanceKeyA, State.RESUMING);
+    suspensionState.setLastResumedJobKey(processInstanceKeyA, 500L);
+
+    // when - a completely unrelated process instance B is suspended for the first time; this
+    // must not inherit A's cursor via the shared in-memory value object
+    final long processInstanceKeyB = 2L;
+    suspensionState.setSuspensionState(processInstanceKeyB, State.SUSPENDED);
+
+    // then
+    assertThat(suspensionState.getLastResumedJobKey(processInstanceKeyB)).isEqualTo(-1L);
+    // and - A's own cursor is untouched by B's unrelated suspend
+    assertThat(suspensionState.getLastResumedJobKey(processInstanceKeyA)).isEqualTo(500L);
+  }
+
+  @Test
   public void shouldKeepSuspensionMarkerAndBufferedCommandsIndependent() {
     // given
     final long processInstanceKey = 1L;

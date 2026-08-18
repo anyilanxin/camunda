@@ -80,6 +80,22 @@ public final class DbSuspensionState implements MutableSuspensionState {
   public void setSuspensionState(final long key, final SuspensionState.State state) {
     processInstanceKey.wrapLong(key);
     suspensionMarkerValue.setState(state);
+    // General invariant for this method, not just for lastResumedJobKey: suspensionMarkerValue is
+    // the ONE instance every method in this class shares, and this method upserts it as a whole
+    // without reading it first. Any property added to SuspensionMarkerValue in the future that is
+    // scoped to one suspend/resume episode (as opposed to persisting across episodes) must be
+    // explicitly reset here too, or a stale value left over from whichever process instance last
+    // wrote to this shared object leaks onto this (possibly unrelated) process instance's fresh
+    // row. Setting a state always starts a new episode from this method's perspective — either a
+    // fresh suspend (the cursor is irrelevant) or a first-time transition to RESUMING (the cursor
+    // must start at -1) — so resetting lastResumedJobKey here is always correct.
+    //
+    // This does NOT run on a restart of an in-flight resume: ProcessInstanceResumeProcessor does
+    // not call setSuspensionState again when RESUME arrives while already RESUMING, it only
+    // re-appends a DRAIN command. So a cursor from a stalled-then-restarted resume is correctly
+    // preserved. Do not "fix" this into resetting on every RESUMING transition, including
+    // restarts.
+    suspensionMarkerValue.setLastResumedJobKey(-1L);
     suspensionColumnFamily.upsert(processInstanceKey, suspensionMarkerValue);
   }
 
@@ -87,6 +103,26 @@ public final class DbSuspensionState implements MutableSuspensionState {
   public void removeSuspensionState(final long key) {
     processInstanceKey.wrapLong(key);
     suspensionColumnFamily.deleteIfExists(processInstanceKey);
+  }
+
+  @Override
+  public long getLastResumedJobKey(final long key) {
+    processInstanceKey.wrapLong(key);
+    final var stored = suspensionColumnFamily.get(processInstanceKey);
+    return stored == null ? -1L : stored.getLastResumedJobKey();
+  }
+
+  @Override
+  public void setLastResumedJobKey(final long key, final long jobKey) {
+    processInstanceKey.wrapLong(key);
+    final var stored = suspensionColumnFamily.get(processInstanceKey);
+    if (stored == null) {
+      // no marker to attach a cursor to; defensive, should not happen in practice since resume
+      // only runs while the marker is RESUMING
+      return;
+    }
+    stored.setLastResumedJobKey(jobKey);
+    suspensionColumnFamily.upsert(processInstanceKey, stored);
   }
 
   @Override
