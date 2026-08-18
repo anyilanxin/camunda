@@ -504,6 +504,10 @@ paths:
     $ref: 'cluster.yaml#/paths/~1restore'
 
   # Cluster-wide endpoints. Path keys must stay absolute — see `cluster-admin.yaml` for why.
+  /cluster/v2/backups/history:
+    $ref: 'cluster-admin.yaml#/paths/~1cluster~1v2~1backups~1history'
+  /cluster/v2/backups/history/{backupId}:
+    $ref: 'cluster-admin.yaml#/paths/~1cluster~1v2~1backups~1history~1{backupId}'
   /cluster/v2/mode:
     $ref: 'cluster-admin.yaml#/paths/~1cluster~1v2~1mode'
   /cluster/v2/restore:
