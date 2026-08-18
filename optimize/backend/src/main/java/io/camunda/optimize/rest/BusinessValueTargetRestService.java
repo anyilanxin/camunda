@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -33,13 +34,19 @@ import org.springframework.web.bind.annotation.RestController;
  * io.camunda.optimize.service.tenant.TenantService#isAuthorizedToSeeTenant(String, String)} — the
  * same posture used by every read on Optimize's definition surface (see {@code
  * bvd-target-solution-design.md} §2.3a).
+ *
+ * <p>{@code tenantId} travels as a query parameter rather than a path segment (a deviation from
+ * tech design §5.5/§5.6): Zeebe's canonical no-tenant sentinel is {@code <default>}, and embedded
+ * Tomcat rejects {@code <} / {@code >} inside URI paths with a generic 400 before any Spring
+ * handler runs. Query strings do not carry that restriction. Same posture as every existing
+ * tenant-aware Optimize endpoint.
  */
 @Validated
 @RestController
 @RequestMapping(REST_API_PATH + BUSINESS_VALUE_PATH)
 public class BusinessValueTargetRestService {
 
-  public static final String TARGETS_SUB_PATH = "/targets/{tenantId}/{processDefinitionKey}";
+  public static final String TARGETS_SUB_PATH = "/targets/{processDefinitionKey}";
 
   private final BusinessValueTargetService targetService;
   private final SessionService sessionService;
@@ -52,8 +59,8 @@ public class BusinessValueTargetRestService {
 
   @GetMapping(TARGETS_SUB_PATH)
   public BusinessValueTargetResponseDto getTarget(
-      @PathVariable("tenantId") final String tenantId,
       @PathVariable("processDefinitionKey") final String processDefinitionKey,
+      @RequestParam("tenantId") final String tenantId,
       final HttpServletRequest request) {
     final String userId = sessionService.getRequestUserOrFailNotAuthorized(request);
     return targetService.readTarget(userId, tenantId, processDefinitionKey);
@@ -61,8 +68,8 @@ public class BusinessValueTargetRestService {
 
   @PutMapping(TARGETS_SUB_PATH)
   public BusinessValueTargetResponseDto putTarget(
-      @PathVariable("tenantId") final String tenantId,
       @PathVariable("processDefinitionKey") final String processDefinitionKey,
+      @RequestParam("tenantId") final String tenantId,
       @Valid @RequestBody final BusinessValueTargetUpsertRequestDto body,
       final HttpServletRequest request) {
     final String userId = sessionService.getRequestUserOrFailNotAuthorized(request);

@@ -52,7 +52,7 @@ class BusinessValueTargetRestServiceTest {
     when(targetService.readTarget(USER, TENANT, PROCESS_KEY)).thenReturn(expected);
 
     final BusinessValueTargetResponseDto response =
-        restService.getTarget(TENANT, PROCESS_KEY, request);
+        restService.getTarget(PROCESS_KEY, TENANT, request);
 
     assertThat(response).isSameAs(expected);
     verify(targetService).readTarget(USER, TENANT, PROCESS_KEY);
@@ -74,7 +74,7 @@ class BusinessValueTargetRestServiceTest {
     when(targetService.upsertTarget(USER, TENANT, PROCESS_KEY, body)).thenReturn(expected);
 
     final BusinessValueTargetResponseDto response =
-        restService.putTarget(TENANT, PROCESS_KEY, body, request);
+        restService.putTarget(PROCESS_KEY, TENANT, body, request);
 
     assertThat(response).isSameAs(expected);
     verify(targetService).upsertTarget(USER, TENANT, PROCESS_KEY, body);
@@ -85,7 +85,7 @@ class BusinessValueTargetRestServiceTest {
     when(targetService.readTarget(USER, TENANT, PROCESS_KEY))
         .thenThrow(new ForbiddenException("nope"));
 
-    assertThatThrownBy(() -> restService.getTarget(TENANT, PROCESS_KEY, request))
+    assertThatThrownBy(() -> restService.getTarget(PROCESS_KEY, TENANT, request))
         .isInstanceOf(ForbiddenException.class);
   }
 }
