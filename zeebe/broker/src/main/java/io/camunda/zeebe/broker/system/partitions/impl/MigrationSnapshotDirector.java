@@ -18,10 +18,8 @@ import io.camunda.zeebe.util.health.HealthIssue;
 import io.camunda.zeebe.util.health.HealthMonitor;
 import io.camunda.zeebe.util.health.HealthMonitorable;
 import io.camunda.zeebe.util.health.HealthReport;
-import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import org.slf4j.Logger;
@@ -112,11 +110,6 @@ public class MigrationSnapshotDirector implements HealthMonitorable, CloseableSi
   }
 
   private void forceSnapshotUntilSuccessful(final Throwable error) {
-    if (!isRecoverableError(error)) {
-      LOG.warn("Snapshot cannot be taken due to unrecoverable error", error);
-      close();
-      return;
-    }
     if (!snapshotTaken && runningSnapshot == null) {
       final var nextDelay = retryState.nextDelay();
       final var issue =
@@ -141,12 +134,6 @@ public class MigrationSnapshotDirector implements HealthMonitorable, CloseableSi
                         control);
               });
     }
-  }
-
-  private boolean isRecoverableError(final Throwable error) {
-    return error == null
-        || (error instanceof IOException
-            || (error instanceof CompletionException && error.getCause() instanceof IOException));
   }
 
   private ActorFuture<Void> forceSnapshot() {

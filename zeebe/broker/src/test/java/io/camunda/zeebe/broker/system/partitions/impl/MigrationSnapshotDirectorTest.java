@@ -72,4 +72,25 @@ final class MigrationSnapshotDirectorTest {
     // then
     verify(onSnapshotTaken, times(1)).run();
   }
+
+  @Test
+  void shouldKeepRetryingAfterANonIoExceptionFailure() {
+    // given - the first attempt fails with an error that isn't an IOException (e.g. a transient
+    // race during the rapid role-transition churn at broker bootstrap); this must not be treated
+    // as a permanent failure, since the periodic snapshot mechanism it wraps never gives up either
+    final var snapshot = mock(PersistedSnapshot.class);
+    when(snapshotDirector.forceSnapshot())
+        .thenReturn(
+            CompletableActorFuture.completedExceptionally(new IllegalStateException("boom")))
+        .thenReturn(CompletableActorFuture.completed(snapshot));
+
+    // when
+    final var sut =
+        new MigrationSnapshotDirector(
+            snapshotDirector, new TestConcurrencyControl(), healthMonitor, onSnapshotTaken);
+
+    // then
+    assertThat(sut.isSnapshotTaken()).isTrue();
+    verify(onSnapshotTaken, times(1)).run();
+  }
 }
