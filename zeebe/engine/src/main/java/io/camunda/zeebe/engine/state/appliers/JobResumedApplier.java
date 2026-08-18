@@ -24,12 +24,11 @@ import io.camunda.zeebe.protocol.record.intent.JobIntent;
  *
  * <p>Also advances the process instance's resume cursor ({@code
  * SuspensionState#getLastResumedJobKey}) to this job's key, so a later {@code RESUME_JOBS} cycle
- * (once wired up by a later change) can seek past already-resumed jobs instead of re-scanning from
- * the beginning. Resumed jobs are applied one at a time and this always records the most recently
- * applied one; using it as a monotonic high-water mark is only correct if the caller resumes jobs
- * in ascending {@code jobKey} order. That is not yet true today (resume still walks the element
- * instance tree) but will become true once a later change switches to seeking the job index in key
- * order — until then this field is simply inert and unread.
+ * can seek past already-resumed jobs instead of re-scanning from the beginning. Resumed jobs are
+ * applied one at a time and this always records the most recently applied one; using it as a
+ * monotonic high-water mark is only correct because {@code
+ * ProcessInstanceSuspensionJobBehavior#forEachParkedJob} resumes jobs in ascending {@code jobKey}
+ * order, seeking the {@code JOBS_BY_PROCESS_INSTANCE} index from this very cursor.
  */
 public final class JobResumedApplier implements TypedEventApplier<JobIntent, JobRecord> {
 
