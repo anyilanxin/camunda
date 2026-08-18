@@ -113,7 +113,7 @@ instance level only.
 
 **D5. `JOBS_BY_PROCESS_INSTANCE` is a key-only secondary index of every job by its process
 instance, closing the resume re-walk that D2's chunking reduced but did not eliminate.** A new
-column family (`ZbColumnFamilies`, value 162, `PARTITION_LOCAL`), keyed
+column family (`ZbColumnFamilies`, value 163, `PARTITION_LOCAL`), keyed
 `[processInstanceKey | jobKey] -> DbNil`, lets resume seek a process instance's jobs directly
 instead of walking the element instance tree once per `RESUME_JOBS` cycle. This is unrelated to the
 rejected "Parked column family (eager)" alternative below: that alternative would have moved the
@@ -132,33 +132,20 @@ consistent; this index stores only the key, alongside the existing `State` enum 
   find jobs that are not yet known to be suspended. Only the resume-side lookup,
   `ProcessInstanceSuspensionJobBehavior#forEachParkedJob`, reads it, seeking from the resume cursor
   below and skipping any job the seek reaches that is not currently `SUSPENDED`.
-- **Backfilling jobs that predate the index.** No 8.9 job was ever `SUSPENDED`, so the index needed
-  no migration to stay correct for suspension going forward — but a job created before 8.10 never
-  passed through the new `createJobRecord` hook, so on its own the index would miss it. Two
-  mechanisms close that gap, and both are necessary:
-  - `JobSuspendedApplier` also upserts an index entry — using the persisted job record's
-    `processInstanceKey`, not the event value — whenever a job transitions to `SUSPENDED`. This
-    catches every job going forward, including an `ACTIVATED` job that times out while the instance
-    is suspended (the `JobTimeOut` row in D3's table already covers that transition writing
-    `Job.SUSPENDED`).
-  - The applier alone is not sufficient. A broker recovers by loading the latest RocksDB snapshot
-    directly — no appliers run for state already folded into the snapshot — and then replays the
-    log only from the snapshot's last-processed position forward; log entries at or before that
-    position are physically compacted away (`LogCompactor.compactFromSnapshots` → `deleteUntil`). A
-    job that was already `SUSPENDED` and already captured in a snapshot taken under pre-8.10 code
-    would never have its `Job.SUSPENDED` event replayed again, so the applier would never see it. A
-    startup `MigrationTask`, `JobsByProcessInstanceBackfillMigration`, follows the exact precedent
-    of the pre-existing `JobBackoffRestoreMigration`: there is no cheap way to detect which jobs are
-    missing, but the scan is safe to re-run on every restart via upsert. It scans every
-    currently-`SUSPENDED` job at startup, before replay begins, and backfills any missing entry.
-  - Together, the applier covers "becomes `SUSPENDED` after this code deploys" and the migration
-    covers "was already `SUSPENDED` in a snapshot taken before this code deployed" — neither alone
-    is enough, because the snapshot/replay boundary means a one-off, event-log-replay-based
-    migration run once at 8.9→8.10 upgrade time would never see jobs already compacted out of the
-    log by the time it runs, and the applier alone would never see jobs already `SUSPENDED` and
-    snapshotted before it existed. The general lesson, worth keeping in mind for any future derived
-    index built against pre-existing state: backfilling it needs both a forward-going write path
-    and a startup scan for state that recovery will never replay through that path again.
+- **Backfilling jobs that predate the index.** A job created before 8.10 never passed through the
+  new `createJobRecord` hook, so on its own the index would miss it. `JobSuspendedApplier` closes
+  that gap by also upserting an index entry — using the persisted job record's
+  `processInstanceKey`, not the event value — whenever a job transitions to `SUSPENDED`. This
+  catches every such job going forward, including an `ACTIVATED` job that times out while the
+  instance is suspended (the `JobTimeOut` row in D3's table already covers that transition writing
+  `Job.SUSPENDED`). No startup migration is needed on top of this: process instance suspension does
+  not exist in any released version before this feature, so no job could ever have been `SUSPENDED`
+  — in a snapshot or otherwise — before this applier existed to index it. That rules out the usual
+  snapshot/replay gap that would otherwise motivate a startup scan (contrast `JobBackoffRestoreMigration`,
+  where backoff already existed pre-8.10 and old snapshots can genuinely predate its fix). A cluster
+  running unreleased code from between the suspend/resume PR and this one merging is not a supported
+  upgrade path — pre-release builds are not held to the same snapshot-compatibility guarantee as
+  released versions, so that intermediate window is out of scope here.
 - **Resume cursor.** `SuspensionMarkerValue` — the value of the existing
   `SUSPENDED_PROCESS_INSTANCES` column family, keyed by `processInstanceKey` — gains
   `lastResumedJobKey`, sentinel `-1` meaning "start from the beginning." `JobResumedApplier`

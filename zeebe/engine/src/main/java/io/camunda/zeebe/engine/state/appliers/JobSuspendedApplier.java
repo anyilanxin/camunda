@@ -35,15 +35,11 @@ import java.util.Set;
  * existed has no entry from creation; backfilling it here, at the one point every suspended job
  * passes through, covers it going forward.
  *
- * <p>This applier alone cannot make the index complete: it only backfills a job while this code is
- * actually running to process the {@code Job.SUSPENDED} event, either live or during replay of a
- * not-yet-snapshotted log tail. A job that was already {@code SUSPENDED} in a RocksDB snapshot
- * taken before this backfill logic was deployed has no applier left to run for it — on restart,
- * state is restored directly from the snapshot and replay never revisits anything at or before the
- * snapshot position. {@code JobsByProcessInstanceBackfillMigration} closes that gap at startup,
- * scanning every currently-{@code SUSPENDED} job against the restored snapshot before replay
- * begins. See the {@code JOBS_BY_PROCESS_INSTANCE} field javadoc on {@code DbJobState} for the
- * combined completeness guarantee both mechanisms provide together.
+ * <p>No startup migration is needed to backfill a snapshot that already predates this applier:
+ * process instance suspension does not exist in any version before this feature, so no snapshot can
+ * already hold a job in {@code SUSPENDED} that this applier hasn't backfilled itself. See the
+ * {@code JOBS_BY_PROCESS_INSTANCE} field javadoc on {@code DbJobState} for the full completeness
+ * guarantee this applier provides.
  */
 public final class JobSuspendedApplier implements TypedEventApplier<JobIntent, JobRecord> {
 
