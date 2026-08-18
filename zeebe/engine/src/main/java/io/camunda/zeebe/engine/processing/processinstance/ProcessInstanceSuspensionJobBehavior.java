@@ -7,6 +7,7 @@
  */
 package io.camunda.zeebe.engine.processing.processinstance;
 
+import io.camunda.zeebe.engine.Loggers;
 import io.camunda.zeebe.engine.processing.streamprocessor.writers.StateWriter;
 import io.camunda.zeebe.engine.state.immutable.ElementInstanceState;
 import io.camunda.zeebe.engine.state.immutable.JobState;
@@ -20,6 +21,7 @@ import java.util.EnumSet;
 import java.util.Set;
 import java.util.function.Predicate;
 import org.jspecify.annotations.NullMarked;
+import org.slf4j.Logger;
 
 /**
  * Parks and un-parks the jobs of a process instance while it is suspended, walking its
@@ -37,6 +39,8 @@ import org.jspecify.annotations.NullMarked;
  */
 @NullMarked
 public final class ProcessInstanceSuspensionJobBehavior {
+
+  private static final Logger LOG = Loggers.PROCESS_PROCESSOR_LOGGER;
 
   /**
    * States {@link JobIntent#SUSPENDED} may leave from; includes secret-waiting so a later
@@ -101,8 +105,19 @@ public final class ProcessInstanceSuspensionJobBehavior {
             return true;
           }
           final var job = jobState.getJob(jobKey);
-          // null: a corrupted/missing entry, skip it defensively rather than fail the cycle
-          return job == null || visitor.visit(jobKey, job);
+          if (job == null) {
+            // index entry with no backing job record: an inconsistency between
+            // JOBS_BY_PROCESS_INSTANCE and JOBS, so skip it defensively rather than fail the
+            // cycle, but log it since silently ignoring index corruption on this hot path would
+            // otherwise leave it invisible.
+            LOG.warn(
+                "Expected to find job with key {} while resuming process instance {}, but no job"
+                    + " found",
+                jobKey,
+                processInstanceKey);
+            return true;
+          }
+          return visitor.visit(jobKey, job);
         });
   }
 
