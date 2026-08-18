@@ -53,28 +53,32 @@ Each guard returns silently instead of throwing, because an exception in an even
 process instance, or fails the partition on replay. The precondition is enforced by the guard, not
 documented as a caller obligation.
 
-**D2. Suspend and resume walk the element instance tree and write one job event per affected job.**
-Both use `ProcessInstanceSuspensionJobBehavior` (same `ArrayDeque` walk pattern as migration). Cost
-is paid once per suspend, and once per resume cycle, not on every poll.
+**D2. Suspend walks the element instance tree; resume seeks the jobs-by-process-instance index
+(D5). Both write one job event per affected job.** Both use
+`ProcessInstanceSuspensionJobBehavior`; suspend's tree walk follows the same `ArrayDeque` pattern as
+migration. Cost is paid once per suspend, and once per resume cycle, not on every poll.
 
 - **Suspend:** append `Job.SUSPENDED` for every `ACTIVATABLE` or `WAITING_FOR_SECRET_RESOLUTION` job,
   then append `ProcessInstance.SUSPENDED`. Job parking finishes before the instance marker is set, in
   one record batch: `Job.SUSPENDED` is a fixed-size event regardless of the job, so the walk's output
   is bounded by the instance's job count alone.
-- **Resume:** a `RESUME_JOBS` command walks the tree and, for every `SUSPENDED` job it finds, appends
-  `Job.RESUMED` and calls `BpmnJobActivationBehavior.publishWork` so stream and poll workers see the
-  job again. Unlike suspend's fixed-size event, publishing a job a stream is waiting for appends a
+- **Resume:** a `RESUME_JOBS` command seeks `JOBS_BY_PROCESS_INSTANCE` (see D5) from the resume
+  cursor and, for every job the seek reaches, appends `Job.RESUMED` and calls
+  `BpmnJobActivationBehavior.publishWork` so stream and poll workers see the job again. Unlike
+  suspend's fixed-size event, publishing a job a stream is waiting for appends a
   `JobBatch.ACTIVATED` carrying that job's fetched variables, so a resume batch's size depends on the
   jobs it reaches rather than only their count. A cycle takes as many jobs as its record batch has
   room for — sized with `BpmnJobActivationBehavior.maxHandOutLength` and `canWriteEventOfLength`, the
   pair `SecretReferenceBatchReactivateJobsProcessor` uses for the same problem — and appends the next
-  `RESUME_JOBS` for what it does not reach, so an instance whose parked jobs do not fit one batch
-  resumes over as many cycles as it needs instead of overflowing a single one.
+  `RESUME_JOBS` carrying the cursor for what it does not reach, so an instance whose parked jobs do
+  not fit one batch resumes over as many cycles as it needs instead of overflowing a single one.
 - **Child instances:** left untouched. `ElementInstanceState.getChildren` does not return a child
   instance root, so the walk never reaches those jobs.
 - **Other job states at suspend time:** `ACTIVATED`, `FAILED`, and `ERROR_THROWN` stay as they are
   (already off the activatable index). An `ACTIVATED` job that times out while the instance is still
-  `SUSPENDED` is parked by `JobTimeOutProcessor` (see D3) so it does not loop on rejected timeouts.
+  `SUSPENDED` is parked by `JobTimeOutProcessor` (see D3) so it does not loop on rejected timeouts;
+  that same `Job.SUSPENDED` transition is also what backfills the job into
+  `JOBS_BY_PROCESS_INSTANCE` (see D5) if it predates the index and is not already indexed.
 - **Secret-waiting:** overridden to `SUSPENDED` so a later secret resolution cannot put the job back
   into the hand-out index while the instance is suspended.
 
@@ -107,6 +111,73 @@ allow-list (`JobHandler.JOB_EVENTS`, `JobExportHandler.EXPORTABLE_INTENTS`) that
 these intents, so they reach no secondary storage. Suspension of a job stays visible at process
 instance level only.
 
+**D5. `JOBS_BY_PROCESS_INSTANCE` is a key-only secondary index of every job by its process
+instance, closing the resume re-walk that D2's chunking reduced but did not eliminate.** A new
+column family (`ZbColumnFamilies`, value 162, `PARTITION_LOCAL`), keyed
+`[processInstanceKey | jobKey] -> DbNil`, lets resume seek a process instance's jobs directly
+instead of walking the element instance tree once per `RESUME_JOBS` cycle. This is unrelated to the
+rejected "Parked column family (eager)" alternative below: that alternative would have moved the
+job *record* itself into another column family, creating a second place to keep a record
+consistent; this index stores only the key, alongside the existing `State` enum — the same shape as
+`JOB_ACTIVATABLE_BY_PRIORITY` and `JOBS_BY_SECRET_REFERENCE`.
+
+- **Scope.** The index covers every job on the process instance, not only suspended ones — broader
+  than suspend/resume alone needs, because it is a generic, reusable secondary index. It is kept in
+  sync at the two existing chokepoints in `DbJobState`: `createJobRecord` upserts an entry on every
+  job creation, including the deprecated legacy `create()` path, so replaying an old log through
+  that path still populates the index for jobs that predate it; `delete()` removes the entry
+  (`deleteIfExists`), covering completion, cancellation, and error-thrown alike. `suspendJobs` (D2)
+  does not read this index to find jobs to park — it still walks the tree once per suspend, because
+  suspending is what determines which jobs need parking in the first place; the index cannot help
+  find jobs that are not yet known to be suspended. Only the resume-side lookup,
+  `ProcessInstanceSuspensionJobBehavior#forEachParkedJob`, reads it, seeking from the resume cursor
+  below and skipping any job the seek reaches that is not currently `SUSPENDED`.
+- **Backfilling jobs that predate the index.** No 8.9 job was ever `SUSPENDED`, so the index needed
+  no migration to stay correct for suspension going forward — but a job created before 8.10 never
+  passed through the new `createJobRecord` hook, so on its own the index would miss it. Two
+  mechanisms close that gap, and both are necessary:
+  - `JobSuspendedApplier` also upserts an index entry — using the persisted job record's
+    `processInstanceKey`, not the event value — whenever a job transitions to `SUSPENDED`. This
+    catches every job going forward, including an `ACTIVATED` job that times out while the instance
+    is suspended (the `JobTimeOut` row in D3's table already covers that transition writing
+    `Job.SUSPENDED`).
+  - The applier alone is not sufficient. A broker recovers by loading the latest RocksDB snapshot
+    directly — no appliers run for state already folded into the snapshot — and then replays the
+    log only from the snapshot's last-processed position forward; log entries at or before that
+    position are physically compacted away (`LogCompactor.compactFromSnapshots` → `deleteUntil`). A
+    job that was already `SUSPENDED` and already captured in a snapshot taken under pre-8.10 code
+    would never have its `Job.SUSPENDED` event replayed again, so the applier would never see it. A
+    startup `MigrationTask`, `JobsByProcessInstanceBackfillMigration`, follows the exact precedent
+    of the pre-existing `JobBackoffRestoreMigration`: there is no cheap way to detect which jobs are
+    missing, but the scan is safe to re-run on every restart via upsert. It scans every
+    currently-`SUSPENDED` job at startup, before replay begins, and backfills any missing entry.
+  - Together, the applier covers "becomes `SUSPENDED` after this code deploys" and the migration
+    covers "was already `SUSPENDED` in a snapshot taken before this code deployed" — neither alone
+    is enough, because the snapshot/replay boundary means a one-off, event-log-replay-based
+    migration run once at 8.9→8.10 upgrade time would never see jobs already compacted out of the
+    log by the time it runs, and the applier alone would never see jobs already `SUSPENDED` and
+    snapshotted before it existed. The general lesson, worth keeping in mind for any future derived
+    index built against pre-existing state: backfilling it needs both a forward-going write path
+    and a startup scan for state that recovery will never replay through that path again.
+- **Resume cursor.** `SuspensionMarkerValue` — the value of the existing
+  `SUSPENDED_PROCESS_INSTANCES` column family, keyed by `processInstanceKey` — gains
+  `lastResumedJobKey`, sentinel `-1` meaning "start from the beginning." `JobResumedApplier`
+  advances it to the resumed job's own key (from the persisted record's `processInstanceKey`) every
+  time a job is un-parked, so the next `RESUME_JOBS` cycle's seek continues from there.
+  `setSuspensionState` resets the cursor to `-1` on every fresh `SUSPENDED` or first-time-`RESUMING`
+  transition, but not on a restart of an already-in-flight resume — restarting does not call
+  `setSuspensionState` again, so a stalled-then-restarted resume correctly continues from where it
+  left off instead of re-scanning from zero. Watch-out, matching this ADR's habit of calling out
+  non-obvious invariants (compare D3's `JobTimeOut` note above): `DbSuspensionState` reuses one
+  shared mutable value object across every process instance on the partition, so
+  `setSuspensionState` must explicitly reset the cursor field on every call — otherwise a stale
+  cursor value left over from one process instance's prior write could leak onto a different,
+  unrelated process instance's fresh marker.
+- **Alternatives rejected during design** (see Source): a one-off 8.9→8.10 migration alone, without
+  hooking the applier, was rejected as too big a migration that engine governance would push back
+  on. Populating the index eagerly on every job activation, rather than only at creation and
+  suspension, was rejected as an action in the hottest path of the engine.
+
 ## Alternatives considered
 
 - **Gate at hand-out time.** Skip suspended jobs while collecting an activation batch, the behavior
@@ -124,14 +195,6 @@ instance level only.
   by index prefix instead of walking the element instance tree. Rejected because it changes the
   activatable index layout and activation order for a benefit — a different lookup path for a rare
   operation — that does not offset the risk to the hot activation path.
-- **A dedicated index of suspended jobs by process instance.** A new column family keyed
-  `(processInstanceKey, jobKey)`, populated by `Job.SUSPENDED` and cleared by `Job.RESUMED` or job
-  deletion, would let resume prefix-seek its jobs instead of re-walking the element instance tree once
-  per `RESUME_JOBS` cycle. Deferred rather than rejected: it touches only a new, previously-empty
-  index (no migration, since no 8.9 job can be `SUSPENDED`), not the activatable index the point above
-  protects, so the risk this ADR weighs against does not transfer. Not built for 8.10 because chunking
-  the walk (this D2 revision) already keeps resume off the hot activation path; worth revisiting if a
-  measured resume cost on a wide instance still does not clear the bar.
 - **Lazy eviction.** Leave the job in the index and reject or discard it at hand-out time if its
   instance is suspended. Still pays a per-job cost on every poll, the same problem as gating at
   hand-out time.
@@ -142,14 +205,18 @@ instance level only.
   instance can still hit the max record batch size on suspend (same limit as migration); suspend does
   not chunk. Resume does not share this limit: it chunks across `RESUME_JOBS` cycles bounded by the
   record batch each cycle actually has, rather than by a `SUSPENDING`-style intermediate state.
-- Each walk the resume chain performs (one per `RESUME_JOBS` cycle) visits every active element of
-  the instance from the root, not only the elements whose jobs the cycle still reaches, so a large
-  instance's resume cost is closer to (jobs × cycles) than to jobs alone. Accepted for the same reason
-  as the walk itself: resume is rare. An index of suspended jobs by process instance would remove the
-  re-walk (see Alternatives) but was not needed to meet the 8.10 bar.
-- The walk visits every active element of the instance, not only job-backed ones, and blocks the
-  partition while it runs. Accepted because suspend/resume are rare; the same cost on activation
-  would not be. We run on the same path as process instance migration which is fine so far.
+- Resume no longer re-walks the tree per cycle: `JOBS_BY_PROCESS_INSTANCE` (D5) lets each
+  `RESUME_JOBS` cycle seek from the resume cursor, so a large instance's total resume cost across
+  its whole chain is O(n) — one seek continuing where the last cycle left off — rather than
+  (jobs × cycles). This closes [#60323](https://github.com/camunda/camunda/issues/60323), the
+  follow-up filed against the earlier chunked-walk revision of this ADR to track that remaining
+  cost. Suspend is unchanged: it still walks the tree once, in full, per suspend (not chunked),
+  because that walk is what determines which jobs need parking in the first place, and the index
+  cannot answer that question. A very large instance can still hit the max record batch size on
+  suspend; that remains out of scope, same as before.
+- Suspend's walk visits every active element of the instance, not only job-backed ones, and blocks
+  the partition while it runs. Accepted because suspend is rare; the same cost on activation would
+  not be. We run on the same path as process instance migration which is fine so far.
 - No downgrade once a job is parked: older brokers fail on the unknown `SUSPENDED` enum name.
 - Every new exhaustive `JobState.State` switch must handle `SUSPENDED`.
 - Out of scope: child-instance suspension, export to secondary storage/Operate, batch chunking for
@@ -173,4 +240,9 @@ instance level only.
 - [PR #59617 review thread](https://camunda.slack.com/archives/C08CKAP10DQ/p1786428784267579) —
   discussion of the element instance walk cost, log stream blocking, and API visibility that this
   ADR's Consequences and Open questions capture.
+- [Design discussion thread](https://camunda.slack.com/archives/C0AJXAUUY65/p1786972579741299?thread_ts=1786454045.955999&cid=C0AJXAUUY65) —
+  weighing `JOBS_BY_PROCESS_INSTANCE` (D5) against a one-off 8.9→8.10 migration and against eager
+  indexing on every job activation.
+- [#60323](https://github.com/camunda/camunda/issues/60323) — resume cost still O(jobs × cycles)
+  after the chunked-walk revision of this ADR; resolved by D5's cursor-seeking index.
 
