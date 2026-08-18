@@ -56,10 +56,18 @@ public interface JobState {
    * prefix scan over the {@code JOBS_BY_PROCESS_INSTANCE} index; see that column family's Javadoc
    * on {@code DbJobState} for the completeness caveat on jobs created before 8.10.
    *
+   * <p>The given {@code startAtJobKey} indicates where the iteration should start. If the key
+   * exists, the first key-value pair visited has that same key. If it doesn't exist, the iteration
+   * starts after it. A negative value starts the iteration at the first indexed job, same
+   * convention as {@code DbElementInstanceState#forEachChild}'s {@code startAtKey}.
+   *
    * @param processInstanceKey the process instance whose jobs to visit
+   * @param startAtJobKey the job key the iteration should start at, or a negative value to start at
+   *     the beginning
    * @param visitor called with each job key; returning {@code false} stops the iteration
    */
-  void visitJobsOfProcessInstance(long processInstanceKey, LongPredicate visitor);
+  void visitJobsOfProcessInstance(
+      long processInstanceKey, long startAtJobKey, LongPredicate visitor);
 
   /** Index to point to a specific position in the jobs with deadline column family. */
   record DeadlineIndex(long deadline, long key) {}

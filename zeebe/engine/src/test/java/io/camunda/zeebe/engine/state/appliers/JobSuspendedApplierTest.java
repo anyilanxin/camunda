@@ -243,6 +243,7 @@ public class JobSuspendedApplierTest {
     final List<Long> foundJobKeys = new ArrayList<>();
     jobState.visitJobsOfProcessInstance(
         processInstanceKey,
+        -1L,
         visitedJobKey -> {
           foundJobKeys.add(visitedJobKey);
           return true;

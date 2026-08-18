@@ -980,6 +980,30 @@ public final class JobStateTest {
   }
 
   @Test
+  public void shouldStartVisitingJobsOfProcessInstanceAtTheGivenCursor() {
+    // given - several jobs of the same process instance, seeded at increasing job keys
+    final long processInstanceKey = 10L;
+    final JobRecord jobRecord = newJobRecord().setProcessInstanceKey(processInstanceKey);
+    jobState.insertJobRecordActivatable(1L, jobRecord);
+    jobState.insertJobRecordActivatable(2L, jobRecord);
+    jobState.insertJobRecordActivatable(3L, jobRecord);
+    jobState.insertJobRecordActivatable(4L, jobRecord);
+
+    // when
+    final List<Long> jobKeys = new ArrayList<>();
+    jobState.visitJobsOfProcessInstance(
+        processInstanceKey,
+        3L,
+        k -> {
+          jobKeys.add(k);
+          return true;
+        });
+
+    // then - only the jobs at or after the cursor are visited, never the ones before it
+    assertThat(jobKeys).containsExactly(3L, 4L);
+  }
+
+  @Test
   public void shouldMakeJobNotActivatableWhenFailedWithoutRetries() {
     // given
     final long key = 1L;
@@ -1099,6 +1123,7 @@ public final class JobStateTest {
     final List<Long> jobKeys = new ArrayList<>();
     jobState.visitJobsOfProcessInstance(
         processInstanceKey,
+        -1L,
         k -> {
           jobKeys.add(k);
           return true;

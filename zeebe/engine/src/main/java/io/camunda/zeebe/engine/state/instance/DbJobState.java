@@ -723,11 +723,20 @@ public final class DbJobState implements JobState, MutableJobState {
 
   @Override
   public void visitJobsOfProcessInstance(
-      final long processInstanceKey, final LongPredicate visitor) {
+      final long processInstanceKey, final long startAtJobKey, final LongPredicate visitor) {
     jobIndexProcessInstanceKey.wrapLong(processInstanceKey);
+    // Seek-key setup mutates shared mutable fields (same pattern as visitNonPositivePriorityJobs).
+    // After this method returns, jobKey holds the seek position, not necessarily the entry last
+    // visited - but the visitor below reads each entry's own key from the callback parameter, not
+    // from this field, so that is safe.
+    jobKey.wrapLong(startAtJobKey);
+    // If startAtJobKey is a negative value we should use null instead. This will make it so we
+    // start the iteration at the first indexed job of the process instance.
+    final var startAt = startAtJobKey == -1 ? null : processInstanceJobKey;
     final KeyValuePairVisitor<DbCompositeKey<DbLong, DbForeignKey<DbLong>>, DbNil> kvVisitor =
         (key, value) -> visitor.test(key.second().inner().getValue());
-    jobsByProcessInstanceColumnFamily.whileEqualPrefix(jobIndexProcessInstanceKey, kvVisitor);
+    jobsByProcessInstanceColumnFamily.whileEqualPrefix(
+        jobIndexProcessInstanceKey, startAt, kvVisitor);
   }
 
   @Override

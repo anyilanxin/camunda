@@ -85,8 +85,10 @@ public final class ProcessInstanceResumeRestartTest {
   @Test
   public void shouldDrainExactlyOnceWithTwoOverlappingResumeChains() {
     // given
-    final long processInstanceKey = deployAndStart();
+    final String processId = Strings.newRandomValidBpmnId();
+    final long processInstanceKey = deployAndStart(processId);
     final var children = activatedChildren(processInstanceKey);
+    activateJobsBeforeSuspending(processId);
     ENGINE.processInstance().withInstanceKey(processInstanceKey).suspend();
     bufferCompleteCommands(children);
 
@@ -162,7 +164,10 @@ public final class ProcessInstanceResumeRestartTest {
   }
 
   private static long deployAndStart() {
-    final String processId = Strings.newRandomValidBpmnId();
+    return deployAndStart(Strings.newRandomValidBpmnId());
+  }
+
+  private static long deployAndStart(final String processId) {
     ENGINE.deployment().withXmlResource(parallelMultiInstanceProcess(processId)).deploy();
     return ENGINE
         .processInstance()
@@ -177,7 +182,11 @@ public final class ProcessInstanceResumeRestartTest {
         .serviceTask(
             "task",
             t ->
-                t.zeebeJobType("type")
+                // reuses processId as the job type too: it's already unique per test/call, so
+                // this keeps every test's jobs isolated from another test's leftover jobs of a
+                // shared literal type on this class-scoped ENGINE, per this repo's testing
+                // convention of not reusing fixed identifiers across tests
+                t.zeebeJobType(processId)
                     .multiInstance(
                         m -> m.zeebeInputCollectionExpression("items").zeebeInputElement("item")))
         .endEvent()
@@ -191,6 +200,27 @@ public final class ProcessInstanceResumeRestartTest {
         .withElementType(BpmnElementType.SERVICE_TASK)
         .limit(BUFFERED_COMMAND_COUNT)
         .asList();
+  }
+
+  /**
+   * Activates the multi-instance's jobs before the instance is suspended, so each job is already
+   * {@code ACTIVATED} (not {@code ACTIVATABLE}) at suspend time and therefore exempt from being
+   * parked into {@code SUSPENDED} (see {@code
+   * JobSuspensionHandoutTest#shouldNotSuspendActivatedJobAtSuspendTime}).
+   *
+   * <p>The buffered {@code COMPLETE_ELEMENT} written by {@link #bufferCompleteCommands} stands in
+   * for "a worker already completed this job" without going through real job completion. Without
+   * this activation, the job is left dangling {@code SUSPENDED} with no live element ever left to
+   * resume it into once the buffered command drain completes that element out from under it - the
+   * {@code RESUME_JOBS} cursor now finds and un-parks that dangling job (closing the O(n^2) cost
+   * from issue #60323), which costs enough extra processing to lose the race against the drain
+   * chain completing the whole process instance before {@code COMPLETE_RESUMING} gets processed.
+   *
+   * @param processId the process the jobs belong to; also its job type, see {@link
+   *     #parallelMultiInstanceProcess}
+   */
+  private static void activateJobsBeforeSuspending(final String processId) {
+    ENGINE.jobs().withType(processId).withMaxJobsToActivate(BUFFERED_COMMAND_COUNT).activate();
   }
 
   private static void bufferCompleteCommands(

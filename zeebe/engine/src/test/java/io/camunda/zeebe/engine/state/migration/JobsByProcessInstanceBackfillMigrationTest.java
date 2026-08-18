@@ -161,6 +161,7 @@ public class JobsByProcessInstanceBackfillMigrationTest {
     final List<Long> foundJobKeys = new ArrayList<>();
     jobState.visitJobsOfProcessInstance(
         processInstanceKey,
+        -1L,
         visitedJobKey -> {
           foundJobKeys.add(visitedJobKey);
           return true;

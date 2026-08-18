@@ -269,6 +269,7 @@ public final class JobSuspensionHandoutTest {
         .getJobState()
         .visitJobsOfProcessInstance(
             processInstanceKey,
+            -1L,
             jobKey -> {
               jobKeys.add(jobKey);
               return true;
