@@ -26,12 +26,6 @@ User shares a GHA URL (`actions/runs/<id>`, `actions/runs/<id>/job/<id>`, or `pu
 
 ## Procedure
 
-### 0. Search similar incidents
-
-Check for existing CI incidents for the same workflow and job.
-
-In case of prior open incidents, suggest merging for the same workflow and job.
-
 ### 1. Parse URL → `run_id` (required), `job_id` (optional), `attempt` (optional)
 
 For check URLs, `check_run_id` **is** the job id. `/attempts/<n>` → `attempt=<n>`.
@@ -48,13 +42,27 @@ Default returns the **latest** attempt — a successful rerun masks the original
 - `in_progress` → tell user, stop.
 - `success` → tell user, ask what they actually want.
 
-### 3. Identify failing jobs and steps
+### 3. Search for known issues (mandatory — both, every run)
+
+Run both before continuing:
+
+```bash
+gh issue list --repo camunda/camunda --search "<job or workflow name>"
+```
+
+Show any candidates to the user, ask if it's the same problem.
+
+incident.io: `ToolSearch "select:mcp__incident-io__incident_list,mcp__incident-io__incident_show"` if not loaded, then `incident_list` with `query: "<job or workflow name>"`, looking for an existing `C8 Monorepo CI incident`.
+
+If either search hits, surface it and suggest merging/linking instead of opening something new.
+
+### 4. Identify failing jobs and steps
 
 From `jobs[]` where `conclusion ∈ {failure, cancelled}`, find the failing step (`steps[].conclusion`). If `job_id` given, restrict to it.
 
 **Matrix / cascade**: find the upstream root cause first (usually `Java Checks`, `build-*`, `Unit - Back End`). Group identical step failures. Tell user the shortlist before pulling logs.
 
-### 4. Fetch annotations (mandatory, before logs)
+### 5. Fetch annotations (mandatory, before logs)
 
 ```bash
 gh api --paginate "/repos/camunda/camunda/check-runs/<job-id>/annotations?per_page=100" \
@@ -69,7 +77,7 @@ Watch `level: failure`:
 
 If annotations name a test/file, often enough to skip Step 5.
 
-### 5. Pull logs for failing step
+### 6. Pull logs for failing step
 
 ```bash
 gh run view <run-id> --repo camunda/camunda --log-failed --job <job-id>
@@ -79,7 +87,7 @@ Extract: the error line, ±few lines of context, the step + action that ran it.
 
 `headSha == HEAD` (`git rev-parse HEAD`) → `Read` source files locally; skip `gh api`.
 
-### 6. Classify
+### 7. Classify
 
 Pick **one** primary category per failing job.
 
@@ -99,7 +107,7 @@ Decide by Step 4 annotations:
 
 Suggest to lower severity to L2 for category **B** and **D**.
 
-### 7. Find root cause
+### 8. Find root cause
 
 Per category:
 
@@ -110,7 +118,7 @@ Per category:
 
 Drill until you can name the **smallest change** that makes the job pass (file, function, line, or workflow key).
 
-### 8. Gate: read `ci.md` before any workflow/cache/retry/sizing change
+### 9. Gate: read `ci.md` before any workflow/cache/retry/sizing change
 
 This is a **gate**, not a suggestion (see Hard Rule 2). Before proposing any change to `.github/workflows/`, `.github/actions/`, caching, retries, runner sizing, or timeouts:
 
@@ -123,7 +131,7 @@ Common contradictions to watch for:
 - "add `cache-from: type=gha` for Docker" — `ci.md` §caching forbids this.
 - Hand-rolled cache steps when a composite action (`setup-maven-cache`, `setup-yarn-cache`) already exists.
 
-### 9. Apply branch sensitivity (Cat D only)
+### 10. Apply branch sensitivity (Cat D only)
 
 | `event` / `headBranch`            | Bar          | Cat D disposition                                                            |
 |-----------------------------------|--------------|------------------------------------------------------------------------------|
@@ -136,7 +144,7 @@ A/B/C: branch only changes the brief framing.
 
 On strict-bar branches, **never close with "rerun" alone** — name the smallest hardening change in `.github/workflows/` or `.github/actions/` as primary fix.
 
-### 10. Brief
+### 11. Brief
 
 ```
 **Run**: <workflow> · <branch> · <event> · <url>
