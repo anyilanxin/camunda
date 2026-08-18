@@ -100,13 +100,10 @@ public final class ProcessInstanceSuspensionJobBehavior {
         processInstanceKey,
         startAtJobKey,
         jobKey -> {
-          if (jobState.getState(jobKey) != State.SUSPENDED) {
-            // not (or no longer) suspended; keep scanning past it instead of stopping the cycle
-            return true;
-          }
-          final var job = jobState.getJob(jobKey);
-          if (job == null) {
-            // index entry with no backing job record; skip but log the inconsistency
+          final var state = jobState.getState(jobKey);
+          if (state == State.NOT_FOUND) {
+            // orphaned index entry: deletion removes the job and its entry together, so a missing
+            // job here means the index and JOBS have desynced. Skip but log the inconsistency.
             LOG.warn(
                 "Expected to find job with key {} while resuming process instance {}, but no job"
                     + " found",
@@ -114,7 +111,12 @@ public final class ProcessInstanceSuspensionJobBehavior {
                 processInstanceKey);
             return true;
           }
-          return visitor.visit(jobKey, job);
+          if (state != State.SUSPENDED) {
+            // not (or no longer) suspended; keep scanning past it instead of stopping the cycle
+            return true;
+          }
+          final var job = jobState.getJob(jobKey);
+          return job == null || visitor.visit(jobKey, job);
         });
   }
 

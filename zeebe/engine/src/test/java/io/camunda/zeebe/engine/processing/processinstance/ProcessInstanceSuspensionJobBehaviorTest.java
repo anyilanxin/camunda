@@ -84,17 +84,17 @@ public final class ProcessInstanceSuspensionJobBehaviorTest {
   }
 
   @Test
-  void shouldNotVisitASuspendedJobWithNoStoredRecord() {
-    // given - the entry is still SUSPENDED but its job record is missing (a corrupted/gone entry)
+  void shouldNotVisitAnOrphanedIndexEntryWithNoJob() {
+    // given - an index entry whose job (and state) no longer exist: a desync between the index and
+    // JOBS, which surfaces as getState returning NOT_FOUND
     when(suspensionState.getLastResumedJobKey(PROCESS_INSTANCE_KEY)).thenReturn(-1L);
-    when(jobState.getState(1L)).thenReturn(State.SUSPENDED);
-    when(jobState.getJob(1L)).thenReturn(null);
+    when(jobState.getState(1L)).thenReturn(State.NOT_FOUND);
     mockIndexScan(1L);
 
     // when
     final var visited = collectVisitedJobs();
 
-    // then - skipped defensively rather than handed a null record
+    // then - skipped rather than handed a missing job
     assertThat(visited).isEmpty();
   }
 

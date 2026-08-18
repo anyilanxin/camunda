@@ -70,8 +70,11 @@ migration. Cost is paid once per suspend, and once per resume cycle, not on ever
   jobs it reaches rather than only their count. A cycle takes as many jobs as its record batch has
   room for — sized with `BpmnJobActivationBehavior.maxHandOutLength` and `canWriteEventOfLength`, the
   pair `SecretReferenceBatchReactivateJobsProcessor` uses for the same problem — and appends the next
-  `RESUME_JOBS` carrying the cursor for what it does not reach, so an instance whose parked jobs do
-  not fit one batch resumes over as many cycles as it needs instead of overflowing a single one.
+  `RESUME_JOBS`. The cursor for what it does not reach is not carried in that command (which holds
+  only a `ProcessInstanceRecord`) but persisted on the suspension marker (D5) and advanced by
+  `JobResumedApplier`, so the next cycle re-reads it from state and continues where this one
+  stopped. An instance whose parked jobs do not fit one batch resumes over as many cycles as it
+  needs instead of overflowing a single one.
 - **Child instances:** left untouched. `ElementInstanceState.getChildren` does not return a child
   instance root, so the walk never reaches those jobs.
 - **Other job states at suspend time:** `ACTIVATED`, `FAILED`, and `ERROR_THROWN` stay as they are
