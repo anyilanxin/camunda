@@ -79,6 +79,50 @@ public final class ResumeProcessInstanceJobDrainTest {
   }
 
   @Test
+  public void shouldResumeAcrossMultipleCyclesFromThePersistedCursor() {
+    // given - more parked jobs than one cycle un-parks (MAX_JOBS_PER_CYCLE = 100), so the resume
+    // must span cycles: each cycle after the first seeks the JOBS_BY_PROCESS_INSTANCE index from
+    // the cursor persisted on the suspension marker by the previous cycle's Job.RESUMED appliers
+    final int jobCount = 150;
+    final String jobType = Strings.newRandomValidBpmnId();
+    final String processId = Strings.newRandomValidBpmnId();
+    deploy(processId, jobType);
+    final long processInstanceKey = start(processId, jobCount);
+    final var jobKeys = createdJobKeys(processInstanceKey, jobCount);
+    ENGINE.processInstance().withInstanceKey(processInstanceKey).suspend();
+    assertThat(ENGINE.jobs().withType(jobType).activate().getValue().getJobKeys()).isEmpty();
+
+    // when
+    ENGINE.processInstance().withInstanceKey(processInstanceKey).resume();
+
+    // then - every parked job is un-parked exactly once: the cursor lets each cycle continue past
+    // what the last resumed without re-visiting it (no duplicates) or skipping past it (none
+    // stranded)
+    final var resumedJobKeys =
+        RecordingExporter.jobRecords(JobIntent.RESUMED)
+            .withProcessInstanceKey(processInstanceKey)
+            .limit(jobCount)
+            .map(Record::getKey)
+            .toList();
+    assertThat(resumedJobKeys).containsExactlyInAnyOrderElementsOf(jobKeys).doesNotHaveDuplicates();
+
+    // the un-parking genuinely took more than one working cycle, so the cursor round-trip through
+    // the suspension marker was exercised rather than everything fitting a single cycle
+    assertThat(resumeJobsCyclesUntilResumed(processInstanceKey)).isGreaterThan(2);
+
+    // every RESUMED job is handed out again
+    assertThat(
+            ENGINE
+                .jobs()
+                .withType(jobType)
+                .withMaxJobsToActivate(jobCount)
+                .activate()
+                .getValue()
+                .getJobKeys())
+        .containsExactlyInAnyOrderElementsOf(jobKeys);
+  }
+
+  @Test
   public void shouldNotResumeParkedJobOfAnotherSuspendedInstance() {
     // given - two instances of the same process; only one is resumed
     final String jobType = Strings.newRandomValidBpmnId();
