@@ -694,7 +694,7 @@ public final class DbJobState implements JobState, MutableJobState {
     jobKey.wrapLong(startAtJobKey);
     // If startAtJobKey is a negative value we should use null instead. This will make it so we
     // start the iteration at the first indexed job of the process instance.
-    final var startAt = startAtJobKey == -1 ? null : processInstanceJobKey;
+    final var startAt = startAtJobKey < 0 ? null : processInstanceJobKey;
     final KeyValuePairVisitor<DbCompositeKey<DbLong, DbForeignKey<DbLong>>, DbNil> kvVisitor =
         (key, value) -> visitor.test(key.second().inner().getValue());
     jobsByProcessInstanceColumnFamily.whileEqualPrefix(
