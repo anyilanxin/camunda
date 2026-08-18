@@ -19,6 +19,7 @@ import io.camunda.zeebe.protocol.record.value.JobRecordValue;
 import io.camunda.zeebe.test.util.Strings;
 import io.camunda.zeebe.test.util.record.RecordingExporter;
 import io.camunda.zeebe.test.util.record.RecordingExporterTestWatcher;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 import org.junit.ClassRule;
@@ -239,6 +240,12 @@ public final class JobSuspensionHandoutTest {
     final String jobType = Strings.newRandomValidBpmnId();
     final long processInstanceKey = createInstanceWithJob(jobType);
     ENGINE.processInstance().withInstanceKey(processInstanceKey).suspend();
+    final long jobKey =
+        RecordingExporter.jobRecords(JobIntent.SUSPENDED)
+            .withProcessInstanceKey(processInstanceKey)
+            .getFirst()
+            .getKey();
+    assertThat(indexedJobKeysOfProcessInstance(processInstanceKey)).contains(jobKey);
 
     // when
     ENGINE.processInstance().withInstanceKey(processInstanceKey).cancel();
@@ -249,6 +256,24 @@ public final class JobSuspensionHandoutTest {
                 .withProcessInstanceKey(processInstanceKey)
                 .exists())
         .isTrue();
+    // full JOBS_BY_PROCESS_INSTANCE lifecycle: JobSuspendedApplier adds the entry on suspend
+    // (backfilling it if the job predated the index), and the existing delete() hook from Task 1
+    // removes it again on termination.
+    assertThat(indexedJobKeysOfProcessInstance(processInstanceKey)).doesNotContain(jobKey);
+  }
+
+  private List<Long> indexedJobKeysOfProcessInstance(final long processInstanceKey) {
+    final List<Long> jobKeys = new ArrayList<>();
+    ENGINE
+        .getProcessingState()
+        .getJobState()
+        .visitJobsOfProcessInstance(
+            processInstanceKey,
+            jobKey -> {
+              jobKeys.add(jobKey);
+              return true;
+            });
+    return jobKeys;
   }
 
   private long createInstanceWithJob(final String jobType) {

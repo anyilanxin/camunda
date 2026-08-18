@@ -25,6 +25,25 @@ import java.util.Set;
  * overrides secret-waiting so a later secret reactivation cannot put the job back into the index
  * while the process instance is still suspended. A job a worker or a failure already owns is left
  * alone.
+ *
+ * <p>Also backfills the {@code JOBS_BY_PROCESS_INSTANCE} index entry for the job, regardless of
+ * when it was created. Per ADR 0008 D1, {@code Job.SUSPENDED} is the only event that ever writes
+ * {@link State#SUSPENDED} — so this one applier is reached both when a still-{@code ACTIVATABLE}
+ * job is suspended by the suspend-time element instance walk, and when an already-{@code ACTIVATED}
+ * job times out while its instance is suspended (ADR 0008 D3, {@code JobTimeOutProcessor} appending
+ * {@code Job.SUSPENDED} after {@code TIMED_OUT} in the same batch). A job created before this index
+ * existed has no entry from creation; backfilling it here, at the one point every suspended job
+ * passes through, covers it going forward.
+ *
+ * <p>This applier alone cannot make the index complete: it only backfills a job while this code is
+ * actually running to process the {@code Job.SUSPENDED} event, either live or during replay of a
+ * not-yet-snapshotted log tail. A job that was already {@code SUSPENDED} in a RocksDB snapshot
+ * taken before this backfill logic was deployed has no applier left to run for it — on restart,
+ * state is restored directly from the snapshot and replay never revisits anything at or before the
+ * snapshot position. {@code JobsByProcessInstanceBackfillMigration} closes that gap at startup,
+ * scanning every currently-{@code SUSPENDED} job against the restored snapshot before replay
+ * begins. See the {@code JOBS_BY_PROCESS_INSTANCE} field javadoc on {@code DbJobState} for the
+ * combined completeness guarantee both mechanisms provide together.
  */
 public final class JobSuspendedApplier implements TypedEventApplier<JobIntent, JobRecord> {
 
@@ -48,5 +67,8 @@ public final class JobSuspendedApplier implements TypedEventApplier<JobIntent, J
     }
     jobState.updateJobState(key, State.SUSPENDED);
     jobState.makeJobNotActivatable(key, storedJob);
+    // Uses storedJob, not value, for the same reason as makeJobNotActivatable above: a mismatched
+    // event value must not leave a ghost or missing index entry.
+    jobState.indexJobByProcessInstance(storedJob.getProcessInstanceKey(), key);
   }
 }

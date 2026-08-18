@@ -100,12 +100,34 @@ public final class DbJobState implements JobState, MutableJobState {
    *
    * <p>Entries follow the job's lifecycle (inserted on creation, removed on deletion) for jobs
    * created on 8.10+, where every job-creating applier writes through the shared
-   * createJobRecord/delete chokepoints in this class.
+   * createJobRecord/delete chokepoints in this class. A job created before 8.10 has no entry from
+   * creation, so its completeness relies on two backfill mechanisms, each covering a case the other
+   * cannot reach:
    *
-   * <p><b>Completeness caveat:</b> this index is only complete for jobs created on 8.10+. For a
-   * process instance that predates 8.10, the index is incomplete until a later task's suspend-time
-   * backfill populates it. Do not treat this CF as an authoritative "all jobs of this instance"
-   * list yet.
+   * <ul>
+   *   <li>{@link io.camunda.zeebe.engine.state.appliers.JobSuspendedApplier} backfills the entry
+   *       unconditionally the moment a job is actually suspended (see {@link
+   *       #indexJobByProcessInstance(long, long)}) — {@code Job.SUSPENDED} is the only event that
+   *       writes {@code JobState.State#SUSPENDED}, so this covers both the normal suspend-time walk
+   *       and a job timing out while its instance is already suspended (ADR 0008 D1/D3). This only
+   *       fires for a job suspended while this applier code is actually running — live processing,
+   *       or replay of an event still in the not-yet-snapshotted tail of the log.
+   *   <li>A job that was already {@code SUSPENDED} inside a RocksDB snapshot taken before this
+   *       backfill logic was deployed has no applier left to run for it: on restart, state is
+   *       restored directly from the snapshot (no appliers run), and log replay only processes
+   *       entries strictly after the snapshot position — anything at or before is skipped, and may
+   *       already have been compacted off the log entirely. {@link
+   *       #backfillProcessInstanceIndexForSuspendedJobs()} closes this gap: a startup {@code
+   *       MigrationTask} calls it against the restored snapshot, before any replay begins, scanning
+   *       every currently-{@code SUSPENDED} job directly instead of waiting for an event to
+   *       reapply.
+   * </ul>
+   *
+   * <p><b>Completeness caveat:</b> together, both mechanisms make this index complete for every job
+   * currently in {@code State#SUSPENDED}, regardless of when the job was created or suspended. It
+   * remains incomplete for jobs that have never been suspended (e.g. a still-{@code ACTIVATABLE}
+   * pre-8.10 job). Do not treat this CF as an authoritative "all jobs of this instance" list — only
+   * as "at least every currently-suspended job".
    */
   private final DbLong jobIndexProcessInstanceKey;
 
@@ -264,8 +286,9 @@ public final class DbJobState implements JobState, MutableJobState {
     removeJobDeadline(key, record.getDeadline());
     removeJobBackoff(key, record.getRecurringTime());
 
-    // deleteIfExists: a pre-8.10 job that predates this CF (and hasn't yet been backfilled by a
-    // later task's suspend-time backfill) has no entry here.
+    // deleteIfExists: a pre-8.10 job that predates this CF and has never been suspended (so
+    // JobSuspendedApplier's backfill, indexJobByProcessInstance, never ran for it) has no entry
+    // here.
     // Defensive re-assertion: jobKey already holds this value from above, but this class's fields
     // are shared/mutated across methods, so re-wrapping here guards against a future reorder
     // silently changing what jobKey points to before this call. Do not remove.
@@ -663,6 +686,42 @@ public final class DbJobState implements JobState, MutableJobState {
   }
 
   @Override
+  public void indexJobByProcessInstance(final long processInstanceKey, final long jobKey) {
+    // upsert: called for a job that already has an entry (created 8.10+) just as often as for a
+    // pre-8.10 job that has never had one; both must succeed without throwing or duplicating.
+    jobIndexProcessInstanceKey.wrapLong(processInstanceKey);
+    // defensive re-wrap: this class's key fields are shared/mutated across methods, so re-wrap
+    // jobKey right before the write rather than trust a value it may hold from an earlier call.
+    this.jobKey.wrapLong(jobKey);
+    jobsByProcessInstanceColumnFamily.upsert(processInstanceJobKey, DbNil.INSTANCE);
+  }
+
+  @Override
+  public void backfillProcessInstanceIndexForSuspendedJobs() {
+    statesJobColumnFamily.forEach(
+        value -> {
+          if (!State.SUSPENDED.equals(value.getState())) {
+            return;
+          }
+          // jobKey was positioned by the statesJobColumnFamily iteration above (its key wraps
+          // fkJob, backed by this same jobKey field), same pattern as restoreBackoff.
+          final var storedJob = jobsColumnFamily.get(jobKey);
+          if (storedJob == null) {
+            // A migration must never throw for a data issue (see MigrationTask's javadoc); log and
+            // skip, mirroring the guard in visitJob for the same "key exists but record doesn't"
+            // situation.
+            LOG.warn(
+                "Expected to find job with key {} while backfilling the process instance index for"
+                    + " a suspended job, but no job found",
+                jobKey.getValue());
+            return;
+          }
+          indexJobByProcessInstance(
+              storedJob.getRecord().getProcessInstanceKey(), jobKey.getValue());
+        });
+  }
+
+  @Override
   public void visitJobsOfProcessInstance(
       final long processInstanceKey, final LongPredicate visitor) {
     jobIndexProcessInstanceKey.wrapLong(processInstanceKey);
@@ -829,8 +888,9 @@ public final class DbJobState implements JobState, MutableJobState {
     jobRecordToWrite.setRecordWithoutVariables(record);
     jobsColumnFamily.insert(jobKey, jobRecordToWrite);
 
-    // upsert: a later task's suspend-time backfill re-inserts entries for jobs that predate this
-    // CF, and that backfill must be idempotent against a job that already has an entry.
+    // upsert: JobSuspendedApplier's suspend-time backfill (indexJobByProcessInstance) re-inserts
+    // entries for jobs that predate this CF, and must be idempotent against a job that already
+    // has an entry from this very call.
     jobIndexProcessInstanceKey.wrapLong(record.getProcessInstanceKey());
     jobsByProcessInstanceColumnFamily.upsert(processInstanceJobKey, DbNil.INSTANCE);
   }

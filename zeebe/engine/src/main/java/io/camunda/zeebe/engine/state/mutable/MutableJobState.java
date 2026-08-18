@@ -126,4 +126,30 @@ public interface MutableJobState extends JobState {
 
   /** Removes from the {@code JOB_BACKOFF} column family. */
   void removeJobBackoff(long job, long backoff);
+
+  /**
+   * Idempotently associates a job with its process instance in the {@code JOBS_BY_PROCESS_INSTANCE}
+   * index. Exists for callers that need to add an index entry outside job creation itself — in
+   * particular {@code JobSuspendedApplier}, which backfills the entry for a job that predates the
+   * index at the moment it is actually suspended. Upserts, so calling it for a job that already has
+   * an entry is a safe no-op.
+   */
+  void indexJobByProcessInstance(long processInstanceKey, long jobKey);
+
+  /**
+   * Scans every job currently in {@link State#SUSPENDED} and calls {@link
+   * #indexJobByProcessInstance(long, long)} for it.
+   *
+   * <p>{@code JobSuspendedApplier}'s own backfill only fires while an event is actually being
+   * applied — during live processing, or while replaying a still-unsnapshotted tail of the log. On
+   * broker restart, state is restored directly from the latest RocksDB snapshot and log entries at
+   * or before the snapshot position are never replayed (they may even have been compacted away
+   * already), so a job that was already {@code SUSPENDED} in a snapshot taken before this backfill
+   * logic existed has no applier left to run for it. This method exists to reach exactly that job:
+   * it is driven by a startup {@code MigrationTask} that runs against the restored snapshot before
+   * any replay begins, so it sees the true current state instead of relying on an event to reapply.
+   *
+   * <p>Upserts, so re-running this against a job that is already indexed is a safe no-op.
+   */
+  void backfillProcessInstanceIndexForSuspendedJobs();
 }

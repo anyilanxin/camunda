@@ -65,7 +65,8 @@ public class DbMigratorImpl implements DbMigrator {
           new OrderedCommandDistributionMigration(),
           new IdempotentCommandDistributionMigration(),
           new EnsureRetriableDeploymentDistributionMigration(),
-          new PermissionStateCorrectionMigration());
+          new PermissionStateCorrectionMigration(),
+          new JobsByProcessInstanceBackfillMigration());
   private static final Logger LOGGER =
       LoggerFactory.getLogger(DbMigratorImpl.class.getPackageName());
   // Be mindful of https://github.com/camunda/camunda/issues/7248. In particular, that issue

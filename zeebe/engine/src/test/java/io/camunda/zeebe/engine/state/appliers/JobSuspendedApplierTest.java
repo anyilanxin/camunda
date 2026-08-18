@@ -9,13 +9,22 @@ package io.camunda.zeebe.engine.state.appliers;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.camunda.zeebe.db.ColumnFamily;
+import io.camunda.zeebe.db.TransactionContext;
+import io.camunda.zeebe.db.ZeebeDb;
+import io.camunda.zeebe.db.impl.DbCompositeKey;
+import io.camunda.zeebe.db.impl.DbForeignKey;
+import io.camunda.zeebe.db.impl.DbLong;
+import io.camunda.zeebe.db.impl.DbNil;
 import io.camunda.zeebe.engine.state.immutable.JobState.State;
 import io.camunda.zeebe.engine.state.mutable.MutableJobState;
 import io.camunda.zeebe.engine.state.mutable.MutableProcessingState;
 import io.camunda.zeebe.engine.util.ProcessingStateExtension;
+import io.camunda.zeebe.protocol.ZbColumnFamilies;
 import io.camunda.zeebe.protocol.impl.record.value.job.JobRecord;
 import io.camunda.zeebe.protocol.record.value.TenantOwned;
 import io.camunda.zeebe.util.buffer.BufferUtil;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,13 +36,39 @@ public class JobSuspendedApplierTest {
   /** Injected by {@link ProcessingStateExtension} */
   private MutableProcessingState processingState;
 
+  /** Injected by {@link ProcessingStateExtension}; used only to seed a pre-8.10-style job. */
+  private ZeebeDb<ZbColumnFamilies> zeebeDb;
+
+  /** Injected by {@link ProcessingStateExtension}; used only to seed a pre-8.10-style job. */
+  private TransactionContext transactionContext;
+
   private MutableJobState jobState;
   private JobSuspendedApplier applier;
+
+  // Raw view onto the same JOBS_BY_PROCESS_INSTANCE column family DbJobState writes, built from
+  // this test's own key wrappers (DbJobState's are private). Used only to delete an entry
+  // directly, simulating a pre-8.10 job that was created before the index existed.
+  private DbLong indexProcessInstanceKey;
+  private DbLong indexJobKey;
+  private DbCompositeKey<DbLong, DbForeignKey<DbLong>> indexProcessInstanceJobKey;
+  private ColumnFamily<DbCompositeKey<DbLong, DbForeignKey<DbLong>>, DbNil>
+      jobsByProcessInstanceColumnFamily;
 
   @BeforeEach
   public void setup() {
     jobState = processingState.getJobState();
     applier = new JobSuspendedApplier(processingState);
+
+    indexProcessInstanceKey = new DbLong();
+    indexJobKey = new DbLong();
+    final var fkJob = new DbForeignKey<>(indexJobKey, ZbColumnFamilies.JOBS);
+    indexProcessInstanceJobKey = new DbCompositeKey<>(indexProcessInstanceKey, fkJob);
+    jobsByProcessInstanceColumnFamily =
+        zeebeDb.createColumnFamily(
+            ZbColumnFamilies.JOBS_BY_PROCESS_INSTANCE,
+            transactionContext,
+            indexProcessInstanceJobKey,
+            DbNil.INSTANCE);
   }
 
   @Test
@@ -150,10 +185,69 @@ public class JobSuspendedApplierTest {
     assertThat(isServedAsActivatable(jobKey)).isFalse();
   }
 
+  @Test
+  void shouldKeepProcessInstanceIndexEntryWhenNormalJobIsSuspended() {
+    // given - a job created through insertJobRecordActivatable already gets an index entry from
+    // the creation-time hook (Task 1). Suspending it calls the new backfill too; this confirms
+    // that call is a safe, non-corrupting no-op in the already-indexed case.
+    final long jobKey = 8L;
+    final long processInstanceKey = 800L;
+    final var record = jobRecord().setProcessInstanceKey(processInstanceKey);
+    createActivatableJob(jobKey, record);
+    assertThat(isIndexedUnderProcessInstance(processInstanceKey, jobKey)).isTrue();
+
+    // when
+    applier.applyState(jobKey, record);
+
+    // then
+    assertThat(jobState.getState(jobKey)).isEqualTo(State.SUSPENDED);
+    assertThat(isIndexedUnderProcessInstance(processInstanceKey, jobKey)).isTrue();
+  }
+
+  @Test
+  void shouldBackfillProcessInstanceIndexEntryForJobThatPredatesTheIndex() {
+    // given - simulates a pre-8.10 job: created normally (so it goes through the creation-time
+    // index hook), then its index entry is deleted directly through a raw view of the same
+    // column family, to reproduce "this job has no index entry" without needing a second,
+    // index-bypassing creation path (MutableJobState has none: every ACTIVATABLE-creating method,
+    // including the deprecated legacy create(), routes through DbJobState#createJobRecord, which
+    // always writes the index).
+    final long jobKey = 9L;
+    final long processInstanceKey = 900L;
+    final var record = jobRecord().setProcessInstanceKey(processInstanceKey);
+    createActivatableJob(jobKey, record);
+    deleteIndexEntryDirectly(processInstanceKey, jobKey);
+    assertThat(isIndexedUnderProcessInstance(processInstanceKey, jobKey)).isFalse();
+
+    // when
+    applier.applyState(jobKey, record);
+
+    // then
+    assertThat(jobState.getState(jobKey)).isEqualTo(State.SUSPENDED);
+    assertThat(isIndexedUnderProcessInstance(processInstanceKey, jobKey)).isTrue();
+  }
+
   private void createActivatableJob(final long jobKey, final JobRecord record) {
     jobState.insertJobRecordActivatable(jobKey, record);
     jobState.makeJobActivatableByPriority(
         record.getTypeBuffer(), jobKey, record.getTenantId(), record.getPriority());
+  }
+
+  private void deleteIndexEntryDirectly(final long processInstanceKey, final long jobKey) {
+    indexProcessInstanceKey.wrapLong(processInstanceKey);
+    indexJobKey.wrapLong(jobKey);
+    jobsByProcessInstanceColumnFamily.deleteExisting(indexProcessInstanceJobKey);
+  }
+
+  private boolean isIndexedUnderProcessInstance(final long processInstanceKey, final long jobKey) {
+    final List<Long> foundJobKeys = new ArrayList<>();
+    jobState.visitJobsOfProcessInstance(
+        processInstanceKey,
+        visitedJobKey -> {
+          foundJobKeys.add(visitedJobKey);
+          return true;
+        });
+    return foundJobKeys.contains(jobKey);
   }
 
   private static JobRecord jobRecord() {
