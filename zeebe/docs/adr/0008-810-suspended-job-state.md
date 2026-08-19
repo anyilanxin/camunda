@@ -63,8 +63,10 @@ migration. Cost is paid once per suspend, and once per resume cycle, not on ever
   one record batch: `Job.SUSPENDED` is a fixed-size event regardless of the job, so the walk's output
   is bounded by the instance's job count alone.
 - **Resume:** a `RESUME_JOBS` command seeks `JOBS_BY_PROCESS_INSTANCE` (see D5) from the resume
-  cursor and, for every job the seek reaches, appends `Job.RESUMED` and calls
-  `BpmnJobActivationBehavior.publishWork` so stream and poll workers see the job again. Unlike
+  cursor and, for every `SUSPENDED` job the seek reaches, appends `Job.RESUMED` and calls
+  `BpmnJobActivationBehavior.publishWork` so stream and poll workers see the job again — the index
+  covers every job of the instance, not only suspended ones, so the seek skips past any entry that
+  is not currently `SUSPENDED` instead of resuming it. Unlike
   suspend's fixed-size event, publishing a job a stream is waiting for appends a
   `JobBatch.ACTIVATED` carrying that job's fetched variables, so a resume batch's size depends on the
   jobs it reaches rather than only their count. A cycle takes as many jobs as its record batch has

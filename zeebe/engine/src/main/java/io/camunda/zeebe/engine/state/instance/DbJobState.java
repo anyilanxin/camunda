@@ -99,10 +99,10 @@ public final class DbJobState implements JobState, MutableJobState {
    * jobs of a process instance.
    *
    * <p>Filled at job creation (8.10+); {@link
-   * io.camunda.zeebe.engine.state.appliers.JobSuspendedApplier} backfills older jobs via {@link
-   * #indexJobByProcessInstance(long, long)} the moment they are actually suspended. Complete for
-   * every currently {@code SUSPENDED} job, but not an authoritative "all jobs of this instance"
-   * list — a job that has never been suspended has no entry.
+   * io.camunda.zeebe.engine.state.appliers.JobSuspendedApplier} backfills a pre-8.10 job via {@link
+   * #indexJobByProcessInstance(long, long)} the moment it is actually suspended. Complete for every
+   * currently {@code SUSPENDED} job, but not an authoritative "all jobs of this instance" list — a
+   * pre-8.10 job that has never been suspended has no entry.
    */
   private final DbLong jobIndexProcessInstanceKey;
 
