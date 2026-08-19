@@ -106,10 +106,11 @@ Work through the runbook with the responder. Prioritize mitigation (stopping the
   and getting explicit confirmation.
 - **Don't change state silently**: never change severity, status, or role assignments without the
   responder explicitly instructing it.
-- **Always do a mitigation or root causing:**: alerts might self-resolve while investigation
-  is underway due to the way alerting for failure events is implemented, still finish investigating
-- **Keep incident open until all attached alerts are resolved**: check for attached alert that is
-  still firing, and reject resolving or closing the incident if there are any firing alerts
+- **Don't stop at mitigation — finish root causing**: alerts can self-resolve mid-investigation
+  because of how failure-event alerting is implemented; a quiet alert doesn't mean the incident is
+  understood. Keep investigating until the root cause is known.
+- **Keep incident open until all attached alerts are resolved**: check for attached alerts that are
+  still firing, and reject resolving or closing the incident if any are.
 
 ### Step 8 — Wrap-up
 

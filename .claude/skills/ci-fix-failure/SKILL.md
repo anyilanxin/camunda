@@ -18,6 +18,8 @@ User shares a GHA URL (`actions/runs/<id>`, `actions/runs/<id>/job/<id>`, or `pu
 
 - `gh auth status` works against `camunda/camunda`.
 - CWD is the repo root.
+- **incident.io MCP** — preferred but optional. If not available, skip the incident.io check in
+  Step 3.
 
 ## Hard rules — read first
 
@@ -37,24 +39,24 @@ gh run view <run-id> --repo camunda/camunda [--attempt <n>] --json \
   status,conclusion,name,headBranch,headSha,event,workflowName,jobs,url,attempt
 ```
 
-Default returns the **latest** attempt — a successful rerun masks the original failure. Always pass `--attempt <n>` if the URL had one; thread it through Step 5's `--log-failed` too.
+Default returns the **latest** attempt — a successful rerun masks the original failure. Always pass `--attempt <n>` if the URL had one; thread it through Step 6's `--log-failed` too.
 
 - `in_progress` → tell user, stop.
 - `success` → tell user, ask what they actually want.
 
 ### 3. Search for known issues (mandatory — both, every run)
 
-Run both before continuing:
+**a. GitHub issues:**
 
 ```bash
 gh issue list --repo camunda/camunda --search "<job or workflow name>"
 ```
 
-Show any candidates to the user, ask if it's the same problem.
+**b. incident.io** (if the MCP is available): call `incident_list` with `query: "<job or workflow
+name>"`, looking for an existing `C8 Monorepo CI incident`.
 
-incident.io: `ToolSearch "select:mcp__incident-io__incident_list,mcp__incident-io__incident_show"` if not loaded, then `incident_list` with `query: "<job or workflow name>"`, looking for an existing `C8 Monorepo CI incident`.
-
-If either search hits, surface it and suggest merging/linking instead of opening something new.
+Show any candidates to the user, ask if it's the same problem. If either search hits, surface it
+and suggest merging/linking instead of opening something new.
 
 ### 4. Identify failing jobs and steps
 
@@ -75,7 +77,7 @@ Watch `level: failure`:
 - `"<TestClass.method> -- Time elapsed: …s <<< ERROR!"` → the specific test that hung/errored.
 - `"The operation was canceled."` → cascade noise; ignore alone.
 
-If annotations name a test/file, often enough to skip Step 5.
+If annotations name a test/file, often enough to skip Step 6.
 
 ### 6. Pull logs for failing step
 
