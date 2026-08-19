@@ -12,6 +12,7 @@ import io.camunda.zeebe.engine.processing.streamprocessor.SuspensionAware.Suspen
 import io.camunda.zeebe.engine.state.immutable.ProcessingState;
 import io.camunda.zeebe.engine.state.immutable.SuspensionState.State;
 import io.camunda.zeebe.protocol.record.value.ProcessInstanceRelated;
+import io.camunda.zeebe.protocol.record.value.VariableDocumentRecordValue;
 import io.camunda.zeebe.stream.api.records.TypedRecord;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
@@ -87,8 +88,9 @@ public final class SuspensionCheck {
   /**
    * Resolves the process instance a command targets. Most values carry their own {@code
    * processInstanceKey}; external {@code JOB}, {@code INCIDENT} and {@code USER_TASK} commands only
-   * carry the entity key, so the persisted entity is consulted. Returns {@code -1} when it can't be
-   * resolved.
+   * carry the entity key, so the persisted entity is consulted. {@code VARIABLE_DOCUMENT} carries a
+   * scope key only, so the element instance at that scope is consulted. Returns {@code -1} when it
+   * can't be resolved.
    */
   private long resolveProcessInstanceKey(final TypedRecord<?> command) {
     if (command.getValue() instanceof final ProcessInstanceRelated processInstanceRelated) {
@@ -111,6 +113,11 @@ public final class SuspensionCheck {
       case USER_TASK -> {
         final var userTask = processingState.getUserTaskState().getUserTask(key);
         yield userTask != null ? userTask.getProcessInstanceKey() : -1;
+      }
+      case VARIABLE_DOCUMENT -> {
+        final var scopeKey = ((VariableDocumentRecordValue) command.getValue()).getScopeKey();
+        final var scope = processingState.getElementInstanceState().getInstance(scopeKey);
+        yield scope != null ? scope.getValue().getProcessInstanceKey() : -1;
       }
       default -> -1;
     };
