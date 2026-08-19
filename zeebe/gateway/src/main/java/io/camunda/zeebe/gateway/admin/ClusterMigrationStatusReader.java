@@ -55,6 +55,15 @@ final class ClusterMigrationStatusReader {
     try {
       CompletableFuture.allOf(futuresByPhysicalTenant.values().toArray(CompletableFuture<?>[]::new))
           .get(fetchTimeout.toMillis(), TimeUnit.MILLISECONDS);
+    } catch (final InterruptedException e) {
+      // Restore the interrupt so callers on this thread (e.g. during a graceful shutdown) still
+      // observe it -- swallowing it here would hide the signal from whatever cancellation logic
+      // is waiting on it, even though the resolution below still proceeds on a best-effort basis.
+      Thread.currentThread().interrupt();
+      log.warn(
+          "Interrupted while waiting for every physical tenant's {} to be determined.",
+          conditionDescription,
+          e);
     } catch (final Exception e) {
       log.warn(
           "Not every physical tenant's {} could be determined within {}.",
