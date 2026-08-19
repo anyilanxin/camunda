@@ -312,7 +312,22 @@ class ZeebePartitionAdminAccess implements PartitionAdminAccess {
           "partition " + partitionId + ": no ZeebeDb open on this replica yet");
     }
 
-    final var migratedByVersion = migrationState(zeebeDb).getMigratedByVersion();
+    final var migrationState = migrationState(zeebeDb);
+
+    // A migration that ran despite being flagged incompatible (version-check restriction
+    // disabled) leaves migratedByVersion looking exactly like a normal migration's -- there is no
+    // way to tell the two apart from that value alone. This flag is the durable record of that
+    // risky path, and it must take precedence over whatever migratedByVersion currently says.
+    if (migrationState.isIncompatibleMigrationForced()) {
+      return new PartitionMigrationStatus(
+          MigrationStatusCode.UNKNOWN,
+          "partition "
+              + partitionId
+              + ": an incompatible migration was forced through with version-check restriction"
+              + " disabled; migration status cannot be confidently determined");
+    }
+
+    final var migratedByVersion = migrationState.getMigratedByVersion();
     if (migratedByVersion == null) {
       return new PartitionMigrationStatus(
           MigrationStatusCode.MIGRATION_IN_PROGRESS,

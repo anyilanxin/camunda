@@ -133,6 +133,23 @@ final class ZeebePartitionAdminAccessTest {
     }
 
     @Test
+    void shouldReportUnknownWhenAnIncompatibleMigrationWasForced() {
+      // given - migratedByVersion matches the current version, which would otherwise report
+      // MIGRATED, but an incompatible migration was forced through at some point in this
+      // replica's history (version-check restriction disabled) -- that must take precedence
+      writeMigratedByVersion(VersionUtil.getVersion());
+      when(adminControl.isMigrationSnapshotTaken()).thenReturn(true);
+      new DbMigrationState(zeebeDb, zeebeDb.createContext()).markIncompatibleMigrationForced();
+
+      // when
+      final var status = sut.getMigrationStatus().join();
+
+      // then
+      assertThat(status.code()).isEqualTo(MigrationStatusCode.UNKNOWN);
+      assertThat(status.detail()).contains("incompatible migration was forced");
+    }
+
+    @Test
     void shouldSeeFreshDataOnRepeatedReadsInsteadOfOpeningANewContextEachTime() {
       // given - readMigrationStatus() reuses one transaction context across calls (see
       // ZeebePartitionAdminAccess#migrationState) instead of leaking a fresh one on every read;

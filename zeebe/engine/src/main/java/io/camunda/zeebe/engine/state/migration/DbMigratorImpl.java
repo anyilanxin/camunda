@@ -163,6 +163,7 @@ public class DbMigratorImpl implements DbMigrator {
         } else {
           LOGGER.warn(
               "Detected issue with migration, but ignoring as configured. Details: '{}'", errorMsg);
+          markIncompatibleMigrationForced();
         }
       }
       case final Incompatible incompatible -> {
@@ -173,6 +174,7 @@ public class DbMigratorImpl implements DbMigrator {
         } else {
           LOGGER.warn(
               "Detected issue with migration, but ignoring as configured. Details: '{}'", errorMsg);
+          markIncompatibleMigrationForced();
         }
       }
       case final Compatible.SameVersion sameVersion ->
@@ -185,6 +187,10 @@ public class DbMigratorImpl implements DbMigrator {
 
   private void markMigrationsAsCompleted() {
     migrationTaskContext.processingState().getMigrationState().setMigratedByVersion(currentVersion);
+  }
+
+  private void markIncompatibleMigrationForced() {
+    migrationTaskContext.processingState().getMigrationState().markIncompatibleMigrationForced();
   }
 
   private void logPreview(

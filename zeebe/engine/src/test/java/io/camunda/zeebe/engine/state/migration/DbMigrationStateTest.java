@@ -38,4 +38,25 @@ public class DbMigrationStateTest {
     // then
     assertThat(sut.getMigratedByVersion()).isEqualTo("1.2.3");
   }
+
+  @Test
+  void shouldNotBeIncompatibleMigrationForcedUntilMarked() {
+    // given
+    final var sut = processingState.getMigrationState();
+
+    // when + then
+    assertThat(sut.isIncompatibleMigrationForced()).isFalse();
+  }
+
+  @Test
+  void shouldMarkIncompatibleMigrationForced() {
+    // given
+    final var sut = processingState.getMigrationState();
+
+    // when
+    sut.markIncompatibleMigrationForced();
+
+    // then
+    assertThat(sut.isIncompatibleMigrationForced()).isTrue();
+  }
 }

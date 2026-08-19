@@ -51,6 +51,7 @@ public class DbMigrationState implements MutableMigrationState {
 
   private static final long NO_PARENT_KEY = -1L;
   private static final String MIGRATED_BY_VERSION = "migrated-by-version";
+  private static final String INCOMPATIBLE_MIGRATION_FORCED = "incompatible-migration-forced";
 
   // ZbColumnFamilies.MESSAGE_SUBSCRIPTION_BY_SENT_TIME
   // (sentTime, elementInstanceKey, messageName) => \0
@@ -128,6 +129,8 @@ public class DbMigrationState implements MutableMigrationState {
   private final ColumnFamily<DbString, DbString> migrationsState;
   private final DbString migratedByVersionKey = new DbString();
   private final DbString migratedByVersionValue = new DbString();
+  private final DbString incompatibleMigrationForcedKey = new DbString();
+  private final DbString incompatibleMigrationForcedValue = new DbString();
 
   private final DbColumnFamilyCorrectionMigrationState columnFamilyCorrectionMigrationState;
   private final DbDistributionMigrationState distributionState;
@@ -287,6 +290,7 @@ public class DbMigrationState implements MutableMigrationState {
             transactionContext,
             migratedByVersionKey,
             migratedByVersionValue);
+    incompatibleMigrationForcedKey.wrapString(INCOMPATIBLE_MIGRATION_FORCED);
 
     columnFamilyCorrectionMigrationState =
         new DbColumnFamilyCorrectionMigrationState(zeebeDb, transactionContext);
@@ -505,6 +509,17 @@ public class DbMigrationState implements MutableMigrationState {
   public void setMigratedByVersion(final String version) {
     migratedByVersionValue.wrapString(version);
     migrationsState.upsert(migratedByVersionKey, migratedByVersionValue);
+  }
+
+  @Override
+  public boolean isIncompatibleMigrationForced() {
+    return migrationsState.get(incompatibleMigrationForcedKey) != null;
+  }
+
+  @Override
+  public void markIncompatibleMigrationForced() {
+    incompatibleMigrationForcedValue.wrapString("true");
+    migrationsState.upsert(incompatibleMigrationForcedKey, incompatibleMigrationForcedValue);
   }
 
   @Override

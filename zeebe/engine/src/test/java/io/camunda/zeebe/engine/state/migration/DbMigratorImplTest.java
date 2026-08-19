@@ -202,6 +202,9 @@ public class DbMigratorImplTest {
 
     verify(mockMigration, times(1))
         .runMigration(new MigrationTaskContextImpl(new ClusterContextImpl(1), mockProcessingState));
+    // then -- the durable record of the forced-through incompatible migration is set, since
+    // migratedByVersion alone can no longer be trusted to distinguish this from a normal migration
+    verify(mockProcessingState.getMigrationState()).markIncompatibleMigrationForced();
   }
 
   @Test
@@ -219,6 +222,22 @@ public class DbMigratorImplTest {
     // then -- migration is run
     verify(mockMigration, times(1))
         .runMigration(new MigrationTaskContextImpl(new ClusterContextImpl(1), mockProcessingState));
+    // then -- the durable record of the forced-through incompatible migration is set
+    verify(mockProcessingState.getMigrationState()).markIncompatibleMigrationForced();
+  }
+
+  @Test
+  void shouldNotMarkIncompatibleMigrationForcedOnACompatibleUpgrade() {
+    // given -- a normal, compatible upgrade (not forced through despite an incompatibility)
+    final var mockMigration = mock(MigrationTask.class);
+    when(mockMigration.needsToRun(any())).thenReturn(true);
+    migrations.add(mockMigration);
+
+    // when
+    sut.runMigrations();
+
+    // then -- the forced-incompatible-migration marker is never set
+    verify(mockProcessingState.getMigrationState(), never()).markIncompatibleMigrationForced();
   }
 
   @Test

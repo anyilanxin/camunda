@@ -49,6 +49,9 @@ public interface MutableMigrationState extends MigrationState {
 
   void setMigratedByVersion(String version);
 
+  /** See {@link MigrationState#isIncompatibleMigrationForced()}. */
+  void markIncompatibleMigrationForced();
+
   void correctColumnFamilyPrefix();
 
   void migrateOrderedCommandDistribution();
