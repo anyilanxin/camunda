@@ -132,6 +132,22 @@ final class ZeebePartitionAdminAccessTest {
       assertThat(status.code()).isEqualTo(MigrationStatusCode.UNKNOWN);
     }
 
+    @Test
+    void shouldSeeFreshDataOnRepeatedReadsInsteadOfOpeningANewContextEachTime() {
+      // given - readMigrationStatus() reuses one transaction context across calls (see
+      // ZeebePartitionAdminAccess#migrationState) instead of leaking a fresh one on every read;
+      // this must not mean later reads see stale data
+      when(adminControl.isMigrationSnapshotTaken()).thenReturn(true);
+      assertThat(sut.getMigrationStatus().join().code())
+          .isEqualTo(MigrationStatusCode.MIGRATION_IN_PROGRESS);
+
+      // when - the version is written after the first read, through a different transaction
+      writeMigratedByVersion(VersionUtil.getVersion());
+
+      // then - the reused context still picks up the newly committed value
+      assertThat(sut.getMigrationStatus().join().code()).isEqualTo(MigrationStatusCode.MIGRATED);
+    }
+
     private void writeMigratedByVersion(final String version) {
       new DbMigrationState(zeebeDb, zeebeDb.createContext()).setMigratedByVersion(version);
     }

@@ -13,6 +13,7 @@ import io.camunda.zeebe.broker.Loggers;
 import io.camunda.zeebe.broker.exporter.stream.ExporterPhase;
 import io.camunda.zeebe.broker.partitioning.PartitionAdminAccess;
 import io.camunda.zeebe.broker.system.configuration.FlowControlCfg;
+import io.camunda.zeebe.db.ZeebeDb;
 import io.camunda.zeebe.engine.state.migration.DbMigrationState;
 import io.camunda.zeebe.engine.state.processing.DbBannedInstanceState;
 import io.camunda.zeebe.logstreams.impl.flowcontrol.FlowControl;
@@ -48,6 +49,14 @@ class ZeebePartitionAdminAccess implements PartitionAdminAccess {
   private final ConcurrencyControl concurrencyControl;
   private final int partitionId;
   private final PartitionAdminControl adminControl;
+
+  // Lazily built the first time the migration status is read, and reused on every later read --
+  // each read otherwise opened a fresh transaction context on the live ZeebeDb (see
+  // #migrationState) that nothing ever closed, leaking one native transaction per admin request.
+  // Rebuilt only if the underlying ZeebeDb instance itself changes (e.g. a follower installing a
+  // new snapshot), never per call.
+  private ZeebeDb migrationStatusDb;
+  private DbMigrationState migrationStatusState;
 
   ZeebePartitionAdminAccess(
       final ConcurrencyControl concurrencyControl,
@@ -291,9 +300,9 @@ class ZeebePartitionAdminAccess implements PartitionAdminAccess {
   }
 
   /**
-   * Opens a second transaction on the already-open, live {@code ZeebeDb} to read {@code
-   * DbMigrationState.getMigratedByVersion()} without disturbing the stream processor's own state —
-   * the same technique {@link #banInstanceInState} already uses for {@code DbBannedInstanceState}.
+   * Reads {@code DbMigrationState.getMigratedByVersion()} through a second transaction on the
+   * already-open, live {@code ZeebeDb}, without disturbing the stream processor's own state — the
+   * same technique {@link #banInstanceInState} already uses for {@code DbBannedInstanceState}.
    */
   private PartitionMigrationStatus readMigrationStatus() {
     final var zeebeDb = adminControl.getZeebeDb();
@@ -303,8 +312,7 @@ class ZeebePartitionAdminAccess implements PartitionAdminAccess {
           "partition " + partitionId + ": no ZeebeDb open on this replica yet");
     }
 
-    final var migrationState = new DbMigrationState(zeebeDb, zeebeDb.createContext());
-    final var migratedByVersion = migrationState.getMigratedByVersion();
+    final var migratedByVersion = migrationState(zeebeDb).getMigratedByVersion();
     if (migratedByVersion == null) {
       return new PartitionMigrationStatus(
           MigrationStatusCode.MIGRATION_IN_PROGRESS,
@@ -332,6 +340,21 @@ class ZeebePartitionAdminAccess implements PartitionAdminAccess {
                   + ": cannot determine migration compatibility: "
                   + indeterminate);
     };
+  }
+
+  /**
+   * Reuses one transaction context for the life of a given {@code ZeebeDb} instance instead of
+   * opening a fresh one on every status read — this method may run once per admin request, and
+   * {@code TransactionContext} has no way to close and release the native transaction it wraps, so
+   * a new one per call would leak for as long as the {@code ZeebeDb} stays open. Rebuilt only if
+   * the db instance itself changes, e.g. a follower installing a new snapshot.
+   */
+  private DbMigrationState migrationState(final ZeebeDb zeebeDb) {
+    if (migrationStatusState == null || migrationStatusDb != zeebeDb) {
+      migrationStatusDb = zeebeDb;
+      migrationStatusState = new DbMigrationState(zeebeDb, zeebeDb.createContext());
+    }
+    return migrationStatusState;
   }
 
   private PartitionMigrationStatus migratedAndSnapshotted(final String version) {
