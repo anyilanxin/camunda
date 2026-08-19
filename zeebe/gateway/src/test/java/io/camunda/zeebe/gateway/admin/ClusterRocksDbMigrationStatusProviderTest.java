@@ -11,6 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -205,6 +206,27 @@ final class ClusterRocksDbMigrationStatusProviderTest {
     // then - the slow tenant does not hold back the fast one
     assertThat(statuses.get(DEFAULT).state()).isEqualTo(MigrationState.MIGRATED);
     assertThat(statuses.get("tenantB").state()).isEqualTo(MigrationState.UNKNOWN);
+  }
+
+  @Test
+  void shouldReportUnknownWithoutQueryingAnyReplicaWhenTopologyIsIncomplete() {
+    // given - partition 2's leader is not known yet (e.g. gossip hasn't caught up), so the
+    // topology doesn't yet reflect every partition's full replica set
+    final var incompleteTopology =
+        ofTopology(
+            Map.of(
+                1, List.of(BrokerMemberId.from(1), BrokerMemberId.from(2)),
+                2, List.of()));
+    final var client = setupBrokerClient(Map.of(DEFAULT, incompleteTopology));
+    final var provider = new ClusterRocksDbMigrationStatusProvider(client, singleTenant(DEFAULT));
+
+    // when
+    final var statuses = provider.getMigrationStatus();
+
+    // then - reported unknown rather than silently aggregating only the partitions that are known
+    assertThat(statuses.get(DEFAULT).state()).isEqualTo(MigrationState.UNKNOWN);
+    assertThat(statuses.get(DEFAULT).detail()).contains("incomplete topology");
+    verify(client, never()).sendRequest(any());
   }
 
   private static CompletableFuture<BrokerResponse<AdminResponse>> respondWith(

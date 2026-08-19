@@ -91,6 +91,24 @@ public class ClusterRocksDbMigrationStatusProvider implements MigrationStatusPro
       final String physicalTenantId) {
     final var topology = brokerClient.getTopologyManager().getTopology(physicalTenantId);
 
+    // A partition (or one of its members) that the topology doesn't know about yet -- during
+    // startup, a reconfiguration, or a transient gossip gap -- would otherwise be silently
+    // skipped rather than counted against the aggregate: PartitionReplicas.allOf can only query
+    // members the topology actually reports, so a not-yet-known partition contributes nothing,
+    // and a tenant where every known partition happens to report MIGRATED would then be reported
+    // as fully migrated even though one partition was never actually checked.
+    try {
+      ExportingRequestBroadcaster.validateTopology(topology);
+    } catch (final IncompleteTopologyException e) {
+      return CompletableFuture.completedFuture(
+          new PartitionMigrationStatus(
+              MigrationStatusCode.UNKNOWN,
+              "physical tenant '"
+                  + physicalTenantId
+                  + "': incomplete topology: "
+                  + e.getMessage()));
+    }
+
     final var responses =
         topology.getPartitions().stream()
             .flatMap(
