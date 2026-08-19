@@ -21,6 +21,7 @@ import {useWaitStateStatistics} from 'modules/queries/waitStateStatistics/useWai
 import {hasProcessLevelWaitState} from 'modules/utils/waitStates';
 import {getClientConfig} from 'modules/utils/getClientConfig';
 import {modificationsStore} from 'modules/stores/modifications';
+import {useBusinessObjects} from 'modules/queries/processDefinitions/useBusinessObjects';
 
 function useSelectionAwareIncidentsCount(
   processInstanceKey: string,
@@ -57,7 +58,9 @@ function useSelectionAwareIncidentsCount(
 const BottomPanelTabs: React.FC<{isHistoryTabVisible: boolean}> = ({
   isHistoryTabVisible,
 }) => {
-  const {hasSelection} = useProcessInstanceElementSelection();
+  const {hasSelection, selectedElementId} =
+    useProcessInstanceElementSelection();
+  const {data: businessObjects} = useBusinessObjects();
   const {data: processInstance, isLoading: isProcessInstanceLoading} =
     useProcessInstance();
   const {data: waitStateStatistics, isLoading: isWaitStateLoading} =
@@ -93,6 +96,39 @@ const BottomPanelTabs: React.FC<{isHistoryTabVisible: boolean}> = ({
       : Paths.processInstanceDetails({processInstanceId});
     navigate({pathname, search: location.search}, {replace: true});
   }, [hasSelection, hasIncident, processInstanceId, location.search, navigate]);
+
+  const prevCallActivitySelectionRef = useRef(hasSelection);
+  useLayoutEffect(() => {
+    if (businessObjects === undefined) {
+      return;
+    }
+
+    const prevHasSelection = prevCallActivitySelectionRef.current;
+    prevCallActivitySelectionRef.current = hasSelection;
+    if (
+      !hasSelection ||
+      prevHasSelection ||
+      modificationsStore.isModificationModeEnabled ||
+      businessObjects[selectedElementId ?? '']?.$type !== 'bpmn:CallActivity'
+    ) {
+      return;
+    }
+
+    navigate(
+      {
+        pathname: Paths.processInstanceDetails({processInstanceId}),
+        search: location.search,
+      },
+      {replace: true},
+    );
+  }, [
+    hasSelection,
+    selectedElementId,
+    businessObjects,
+    processInstanceId,
+    location.search,
+    navigate,
+  ]);
 
   const incidentsCount = useSelectionAwareIncidentsCount(
     processInstanceId ?? '',
